@@ -7,8 +7,14 @@ All notable changes to this project will be documented in this file.
 ### Capability catalog
 
 - Sync the bundled capability catalog with `GET /v1/sub-domains`, reviewed on 2026-11-30 (topology version 30). The counts are unchanged: 17 domains, 40 capability tags, and 206 tag-specific fields, 26 of them required. Two descriptions changed.
-- `environment.aqi` `location`: reject input over 120 characters or with control characters, which the description now states return `PARAM_INVALID`. Accept `、` and `和` as separators, and drop the three-location limit because extra names are now ignored instead of rejected. Invalid coordinates (out of range, elevation, a lone number, or a numeric-only list) are still rejected.
+- `environment.aqi` `location`: reject input over 120 characters or with control characters, which the description now states return `PARAM_INVALID`. Accept `、` and `和` as separators, and drop the three-location limit because extra names are now ignored instead of rejected. Invalid coordinates (including empty coordinate segments, out of range, elevation, a lone number, or a numeric-only list) are rejected.
 - `resource.image` `type`: the values stay `asset` and `discover`. The description now states that `asset` searches stock libraries only and `discover` the open web only, without falling back to each other. No validation change.
+- Tighten catalog parameter checks: enforce CN-only `market` for `finance.fundamental` `type=holder`, align `academic.citation` `op=metadata` identifier support with the catalog by excluding ORCID, validate exact DataCite labels and kebab-case forms for `academic.dataset` `resource_type`, and bound clock/offset values in datetime `date_range` inputs.
+
+### Tooling and documentation
+
+- Upgrade dev tooling (`@n8n/node-cli` 0.58.8, `release-it` 21.1.3, `prettier` 3.10.1, `eslint` 9.39.5), resolving the `basic-ftp` Dependabot alert via `proxy-agent` 8.0.3.
+- Redesign `README.md` as a concise user-facing guide with npm installation instructions and package badges.
 
 ### Search, extract, and discovery contract
 
