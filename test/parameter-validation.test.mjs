@@ -565,18 +565,33 @@ test('a citation keyword search needs no identifier and a structured operation n
 	}
 });
 
-test('air quality locations are a place name or up to three coordinate pairs', () => {
+test('air quality locations are place names or coordinate pairs within the stated limits', () => {
 	for (const location of [
 		'Beijing',
 		'Beijing,Shanghai',
+		'北京、上海和广州',
 		'38.9,-77.0',
 		'38.9, -77.0; 40.1,-73.9 and 51.5,-0.12',
+		'38.9,-77.0和40.1,-73.9',
+		// "max 3; extra names are ignored"
+		'1,2;3,4;5,6;7,8',
 		'Beijing;38.9',
+		'北'.repeat(120),
 	]) {
 		const params = { location };
 		assert.deepEqual(capabilityParameters(node, 'environment.aqi', params, location), params);
 	}
-	for (const location of ['', '38.9', '38.9,-77.0,120', '1,2,3,4', '91,10', '38.9,181']) {
+	for (const location of [
+		'',
+		'38.9',
+		'38.9,-77.0,120',
+		'1,2,3,4',
+		'91,10',
+		'38.9,181',
+		'北'.repeat(121),
+		'Beijing\nShanghai',
+		'Beijing\u0000',
+	]) {
 		assertFieldError('environment.aqi', 'location', { location }, 'air quality');
 	}
 });

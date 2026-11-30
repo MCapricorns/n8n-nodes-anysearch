@@ -44,7 +44,7 @@ Feedback was removed in 1.1.1. Remove saved Feedback steps when migrating older 
 
 ### Capability catalog
 
-A vertical search needs a capability tag and the parameters defined for it. The node bundles a copy of the AnySearch capability catalog, read from `GET /v1/sub-domains` and reviewed on 2026-11-27: 17 domains, 40 capability tags, and 206 tag-specific fields, 26 of them required.
+A vertical search needs a capability tag and the parameters defined for it. The node bundles a copy of the AnySearch capability catalog, read from `GET /v1/sub-domains` and reviewed on 2026-11-30 (topology version 30): 17 domains, 40 capability tags, and 206 tag-specific fields, 26 of them required.
 
 | Domain         | Capability tags                                               |
 | -------------- | ------------------------------------------------------------- |
@@ -97,6 +97,11 @@ Use **List All Domains** to find domains and **Get Sub-Domains** to read the par
 - Values follow the field descriptions: listed values, stated formats such as dates, ranges, and identifier standards, and conditions such as “Required when …”. For example, `finance.quote` needs `symbol` for security-level operations, `finance.news` type `transcript` needs `symbol` and `report_period`, `academic.citation` needs `id` unless it is a metadata keyword search, and a `travel.flight` `return_date` cannot be earlier than `date`.
 
 A rejected request stops in n8n with the name of the field or the stated condition and sends nothing to AnySearch. Accepted parameters are sent exactly as entered: the node adds no defaults and fills in no empty values.
+
+**Changes from 1.2.0.** The catalog moved on 2026-11-30 (topology version 30). No tag or field was added or removed:
+
+- `environment.aqi` `location` is rejected when it is longer than 120 characters or contains a control character, as the description states. Names may also be separated by `、` or `和`. More than three locations are no longer rejected, because the provider now ignores the extra names.
+- `resource.image` still takes `type` `asset` or `discover`. `asset` now searches stock libraries only and `discover` the open web only; neither falls back to the other.
 
 **Changes from 1.1.2.** The catalog moved on 2026-11-27, and saved workflows may need an edit:
 
@@ -157,7 +162,7 @@ AnySearch changes its catalog often. When the comparison reports a difference, `
 
 For workflow tests, install n8n in a separate directory and use the path to its `n8n` package. For a registry artifact, download it with `npm pack n8n-nodes-anysearch@VERSION`, unpack it, and point `ANYSEARCH_E2E_PACKAGE` at the unpacked `package` directory. For changes under development, run `npm run build` and omit `ANYSEARCH_E2E_PACKAGE`.
 
-The 1.2.0 workflow review used n8n 2.49.8 and Node.js 26.13.1.
+The 1.2.0 workflow review used n8n 2.49.8 and Node.js 26.13.1. The 1.2.1 review used n8n 2.49.8 and Node.js 26.12.1.
 
 ```sh
 export N8N_E2E_PACKAGE=/path/to/n8n/node_modules/n8n
@@ -169,7 +174,7 @@ env -u ANYSEARCH_API_KEY npm run test:e2e -- --capabilities --smoke-only
 npm run test:e2e -- --capabilities --single-catalog
 ```
 
-`--faults` runs transport and error-handling scenarios against a local stand-in and needs no account. `--capabilities` sends every catalog fixture through a real n8n Search node and checks the outgoing request, HTTP status, returned results, and catalog coverage. With `--single-catalog` each fixture has its own node. The matrix has 200 fixtures that cover every catalog field and tag, and the capability checks add 68 requests that the node rejects before any HTTP request. They make about 210 requests, so export `ANYSEARCH_API_KEY` rather than relying on the anonymous quota. `--smoke-only` needs anonymous quota for the running machine. The runner imports an encrypted credential into temporary n8n storage and removes that instance afterward.
+`--faults` runs transport and error-handling scenarios against a local stand-in and needs no account. `--capabilities` sends every catalog fixture through a real n8n Search node and checks the outgoing request, HTTP status, returned results, and catalog coverage. With `--single-catalog` each fixture has its own node. The matrix has 200 fixtures that cover every catalog field and tag, and the capability checks add 70 requests that the node rejects before any HTTP request. They make about 210 requests, so export `ANYSEARCH_API_KEY` rather than relying on the anonymous quota. `--smoke-only` needs anonymous quota for the running machine. The runner imports an encrypted credential into temporary n8n storage and removes that instance afterward.
 
 Omit `--capabilities` for the standard authenticated suite with the AI Agent. To replay particular requests, set `ANYSEARCH_E2E_CASES` to a JSON file with their REST bodies and run `npm run test:e2e -- --capabilities --single-catalog --replay-only`. Compare outgoing bodies and node results by request ID. The evidence records quota responses, provider errors, empty results, and missing filter evidence separately.
 
@@ -183,6 +188,8 @@ The 1.2.0 review ran the fault suite, the authenticated suite, and four matrix r
 - `agriculture.stats` returned HTTP 400 for some `partner` values with an `element`, for example `China`. `China, mainland` returned a record.
 - `gaming.esports` returned HTTP 400 when `player` had no `game_name` or `match_detail` had no `match_id`, although the catalog does not require them.
 - `finance.news` type `long_form` returned the provider text without a URL.
+
+The 1.2.1 review ran the fault suite, the authenticated suite, and one matrix round with a replay of its HTTP 503 requests. Again all outgoing requests equaled the entered parameters and every invalid request was rejected locally. Most `academic.paper`, `academic.person`, `business.trade`, `finance.news`, `finance.screen`, `legal.enforcement`, and `legal.judicial` requests returned HTTP 503, also when sent without n8n, and the `x_media`, `x_people`, and `x_lists` types of `social_media.social_media` returned no matching X links.
 
 ## Release
 

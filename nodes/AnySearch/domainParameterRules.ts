@@ -9,25 +9,31 @@ const annualSalary: FieldRule = {
 	},
 };
 
-// 'One place name or "lat,lng" (e.g. "Beijing", "38.9,-77.0"); up to 3 locations, separated by
-// comma, semicolon, Chinese comma, or "and". Invalid coordinates (out of range, elevation, single
-// number, numeric-only lists) return PARAM_INVALID; a numeric token mixed with a name is ignored.'
+// 'One or more place names (max 3; extra names are ignored) or "lat,lng" coordinates. Separate
+// names with comma, semicolon, 、, ；, "and", or 和. Invalid coordinates (out of range, elevation,
+// a lone number, or a numeric-only list), inputs over 120 characters, or control characters return
+// PARAM_INVALID. A numeric token mixed with a name (e.g. "Beijing;38.9") is treated as an extra
+// location ... and is not searched.'
 const aqiLocation: FieldRule = {
 	matches(value) {
-		if (typeof value !== 'string') return false;
+		if (typeof value !== 'string' || [...value].length > 120 || /\p{Cc}/u.test(value)) {
+			return false;
+		}
+		// A comma separates names, but also latitude and longitude inside one pair.
 		const groups = value
-			.split(/;|；|\s+and\s+/i)
+			.split(/;|；|、|\s*和\s*|\s+and\s+/i)
 			.map((part) => part.trim())
 			.filter(Boolean);
-		// The provider resolves names itself.
+		// The provider resolves names itself; extra names are ignored, not rejected.
 		if (groups.some((part) => !/^[\d\s,.+-]+$/.test(part))) return true;
-		if (groups.length === 0 || groups.length > 3) return false;
+		if (groups.length === 0) return false;
 		return groups.every((part) => {
 			const [lat, lng, extra] = part.split(/\s*,\s*/).map(Number);
 			return extra === undefined && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 		});
 	},
-	expected: 'a place name or up to 3 "lat,lng" pairs',
+	expected:
+		'place names or "lat,lng" coordinates, at most 120 characters without control characters',
 };
 
 export const domainParameterRules: CapabilityRuleMap = {

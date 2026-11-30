@@ -306,6 +306,18 @@ const cases = [
 	),
 	invalid('Snippet regex malformed', 'code.snippet', { regex: 'yes' }, 'regex'),
 	invalid('Air quality coordinates malformed', 'environment.aqi', { location: '38.9' }, 'location'),
+	invalid(
+		'Air quality location too long',
+		'environment.aqi',
+		{ location: 'Beijing,'.repeat(16) },
+		'location',
+	),
+	invalid(
+		'Air quality location control character',
+		'environment.aqi',
+		{ location: 'Beijing\tShanghai' },
+		'location',
+	),
 	invalid('Image type unsupported', 'resource.image', { type: 'gallery' }, 'type'),
 	invalid(
 		'Flight city with apostrophe',

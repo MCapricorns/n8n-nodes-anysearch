@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.2.1 (2026-11-30)
+
+### Capability catalog
+
+- Sync the bundled capability catalog with `GET /v1/sub-domains`, reviewed on 2026-11-30 (topology version 30). The counts are unchanged: 17 domains, 40 capability tags, and 206 tag-specific fields, 26 of them required. Two descriptions changed.
+- `environment.aqi` `location`: reject input over 120 characters or with control characters, which the description now states return `PARAM_INVALID`. Accept `、` and `和` as separators, and drop the three-location limit because extra names are now ignored instead of rejected. Invalid coordinates (out of range, elevation, a lone number, or a numeric-only list) are still rejected.
+- `resource.image` `type`: the values stay `asset` and `discover`. The description now states that `asset` searches stock libraries only and `discover` the open web only, without falling back to each other. No validation change.
+
+### Search, extract, and discovery contract
+
+- Re-checked the request fields, authentication, and error statuses against the current `/v1/search`, `/v1/sub-domains`, `/v1/extract`, and authentication references. They match the node: no change.
+
+### Verification
+
+- Real n8n 2.49.8 on Node.js 26.12.1: the fault suite (19 cases), the authenticated suite with an AI Agent (42 workflows), and the capability matrix of 200 catalog requests plus the focused live and local rejection cases. All outgoing requests equaled the entered parameters, no local rejection reached HTTP, and every status was mapped as documented.
+- Matrix results: 158 requests passed their checks, 42 returned HTTP 503, and 9 returned content that did not match the request. A replay of the 503 requests still returned 503 for 38 of them, and direct API calls without n8n returned the same 503 for `academic.paper`, `legal.judicial`, `finance.news`, and `finance.screen`.
+
+### Known upstream behavior
+
+- On 2026-11-30, `academic.paper`, `academic.person`, `business.trade`, `finance.news` long-form sources, `finance.screen`, `legal.enforcement`, `legal.judicial`, and part of `social_media.social_media` answered HTTP 503 `SERVICE_UNAVAILABLE` for most requests, also outside n8n.
+- The `x_media`, `x_people`, and `x_lists` types of `social_media.social_media` returned results without the requested X media, profile, or list links. The LinkedIn types, `legal.legislation` collections, and the `ip.global` applicant filter still behave as recorded for 1.2.0.
+
 ## 1.2.0 (2026-11-27)
 
 This release replaces the transitional builds 1.1.3 to 1.1.11.
