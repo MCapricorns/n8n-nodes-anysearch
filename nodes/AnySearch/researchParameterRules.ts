@@ -84,7 +84,7 @@ const identifierTypes = new Map<string, (id: string) => boolean>([
 // and reference-count = DOI/PMID/OMID (reference-count also ISSN); author and editor = ORCID/OMID;
 // venue-citation-count = ISSN; citation = OCI."
 const identifierSupport: Record<string, string[]> = {
-	metadata: ['doi', 'pmid', 'issn', 'isbn', 'orcid', 'omid'],
+	metadata: ['doi', 'pmid', 'issn', 'isbn', 'omid'],
 	citations: ['doi', 'pmid', 'omid'],
 	references: ['doi', 'pmid', 'omid'],
 	'citation-count': ['doi', 'pmid', 'omid'],
@@ -141,15 +141,19 @@ const citationSort: FieldRule = {
 };
 
 // DataCite resource types. Multi-word values are case-insensitive and also accept kebab-case.
-const dataciteTypes = `Audiovisual Book BookChapter Collection ComputationalNotebook ConferencePaper
+const dataciteTypes = new Set(
+	`Audiovisual Book BookChapter Collection ComputationalNotebook ConferencePaper
 	ConferenceProceeding DataPaper Dataset Dissertation Event Image InteractiveResource Instrument
 	Journal JournalArticle Model OutputManagementPlan PeerReview PhysicalObject Preprint Report Service
 	Software Sound Standard StudyRegistration Text Workflow Other`
-	.split(/\s+/)
-	.map((type) => type.toLowerCase());
+		.split(/\s+/)
+		.flatMap((type) => [
+			type.toLowerCase(),
+			type.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase(),
+		]),
+);
 const resourceType: FieldRule = {
-	matches: (value) =>
-		typeof value === 'string' && dataciteTypes.includes(value.toLowerCase().replace(/-/g, '')),
+	matches: (value) => typeof value === 'string' && dataciteTypes.has(value.toLowerCase()),
 	expected: 'a DataCite resource type such as Dataset or interactive-resource',
 };
 

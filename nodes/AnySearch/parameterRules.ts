@@ -147,7 +147,9 @@ export const lookback: FieldRule = format(
 // Datetime bounds are accepted only where the catalog says they are normalized.
 export function dateRange(dateTime = false): FieldRule {
 	const day = dateValue('YYYY-MM-DD');
-	const time = dateTime ? '(?:[T ]\\d{2}:\\d{2}(?::\\d{2})?(?:Z|[+-]\\d{2}:?\\d{2})?)?' : '';
+	const time = dateTime
+		? '(?:[T ](?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?(?:Z|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d)?)?'
+		: '';
 	const pattern = new RegExp(`^(\\d{4}-\\d{2}-\\d{2}${time})?\\.\\.(\\d{4}-\\d{2}-\\d{2}${time})?$`);
 	return {
 		matches(value) {

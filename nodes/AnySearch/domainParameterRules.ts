@@ -27,9 +27,18 @@ const aqiLocation: FieldRule = {
 		// The provider resolves names itself; extra names are ignored, not rejected.
 		if (groups.some((part) => !/^[\d\s,.+-]+$/.test(part))) return true;
 		if (groups.length === 0) return false;
+		const coordinate = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 		return groups.every((part) => {
-			const [lat, lng, extra] = part.split(/\s*,\s*/).map(Number);
-			return extra === undefined && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+			const [lat, lng, extra] = part.split(/\s*,\s*/);
+			return (
+				extra === undefined &&
+				lat !== undefined &&
+				lng !== undefined &&
+				coordinate.test(lat) &&
+				coordinate.test(lng) &&
+				Math.abs(Number(lat)) <= 90 &&
+				Math.abs(Number(lng)) <= 180
+			);
 		});
 	},
 	expected:

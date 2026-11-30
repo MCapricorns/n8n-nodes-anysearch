@@ -214,7 +214,7 @@ export const marketParameterRules: CapabilityRuleMap = {
 			),
 		},
 		check: checks(
-			typeMarkets({ ratings: ['HK', 'US'], regulatory_filing: ['US'] }),
+			typeMarkets({ holder: ['CN'], ratings: ['HK', 'US'], regulatory_filing: ['US'] }),
 			requiredWhen('report_period', 'selection', 'report_end_date'),
 		),
 	},

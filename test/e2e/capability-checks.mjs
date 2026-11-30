@@ -119,6 +119,12 @@ const cases = [
 		'report_period',
 	),
 	invalid(
+		'Holder market unsupported',
+		'finance.fundamental',
+		{ market: 'US', type: 'holder', symbol: 'AAPL' },
+		'type',
+	),
+	invalid(
 		'Ratings market unsupported',
 		'finance.fundamental',
 		{ market: 'CN', type: 'ratings', symbol: '600519.SH' },
@@ -187,6 +193,12 @@ const cases = [
 		'news_src',
 	),
 	invalid('News type removed', 'finance.news', { market: 'US', type: 'announcement' }, 'type'),
+	invalid(
+		'News datetime out of range',
+		'finance.news',
+		{ market: 'US', type: 'general', date_range: '2026-11-20T25:00:00Z..2026-11-27' },
+		'date_range',
+	),
 	invalid(
 		'Market cap malformed',
 		'finance.screen',
@@ -267,6 +279,12 @@ const cases = [
 		'filter',
 	),
 	invalid(
+		'Citation metadata rejects ORCID',
+		'academic.citation',
+		{ id: '0000-0002-1825-0097', op: 'metadata' },
+		'id',
+	),
+	invalid(
 		'Citation identifier not supported by op',
 		'academic.citation',
 		{ id: alphaFold, op: 'author' },
@@ -291,6 +309,12 @@ const cases = [
 		{ resource_type: 'SoftwarePackage' },
 		'resource_type',
 	),
+	invalid(
+		'Dataset resource type malformed hyphens',
+		'academic.dataset',
+		{ resource_type: 'd-a-t-a-s-e-t' },
+		'resource_type',
+	),
 	invalid('Agriculture item missing', 'agriculture.stats', { domain: 'production' }, 'item'),
 	invalid(
 		'Agriculture domain unsupported',
@@ -306,6 +330,12 @@ const cases = [
 	),
 	invalid('Snippet regex malformed', 'code.snippet', { regex: 'yes' }, 'regex'),
 	invalid('Air quality coordinates malformed', 'environment.aqi', { location: '38.9' }, 'location'),
+	invalid(
+		'Air quality coordinate part empty',
+		'environment.aqi',
+		{ location: '38.9,' },
+		'location',
+	),
 	invalid(
 		'Air quality location too long',
 		'environment.aqi',
