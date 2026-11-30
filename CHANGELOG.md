@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.2.2 (2026-11-30)
+
+### Capability catalog
+
+- Sync the bundled capability catalog with `GET /v1/sub-domains`, reviewed on 2026-11-30 (topology version 32, up from 30). The counts are unchanged: 17 domains, 40 capability tags, and 206 tag-specific fields, 26 of them required.
+- Calibrate parameter validation against live endpoint behavior without adding defaults or rewriting inputs:
+  - Allow empty string `""` for `travel.flight_status` `departure` (when the departure airport is unknown; omitting `departure` still fails the required check) and `environment.aqi` `location`.
+  - Restrict numeric-only `environment.aqi` `location` inputs to a single ASCII-comma `lat,lng` pair, rejecting multi-coordinate lists, full-width comma coordinates, and trailing separators while preserving place names.
+  - Remove the `security.vuln` check requiring `query` to match `params.value`.
+  - Tighten `business.jobs` `salary_min` to non-negative integers and reject `finance.screen` `sort` when `type` is not `stock`.
+  - Align `finance.calendar` (`date_type` scoped by market and `event_type`, US closed `date_range` capped at 90 inclusive days, case-insensitive `currency`), `finance.quote` (exempt CN market-wide `trading_activity`, `margin`, and `moneyflow` from required `symbol`), `finance.macro` (`period` accepts lookbacks such as `1y`, `2y`, `5y`, and `730d`), and `finance.news` (`date_range` accepts fractional seconds).
+  - Allow spaces around commas in `finance.fundamental` `metric_ids`, `agriculture.stats` `year`, and `academic.citation` `filter`; allow 4-digit integer JSON numbers for single-year fields (`academic.citation`, `academic.dataset`, `academic.paper`, `agriculture.stats`, `business.trade`, `energy.*`, `ip.global`) and non-negative integer JSON numbers for `academic.paper` `min_citations`.
+  - Align `gaming.esports` (case-insensitive `region`, `tier`, and `division`, Riot platform IDs `na1`/`euw1`/`eun1`/`jp1`/`br1`/`oc1`/`tr1`/`sg2`, and required `game_name` for `player`/`ranked`/`mastery`/`live_game` and `match_id` for `match_detail`), `gaming.store` (case-insensitive `language`), `resource.image` (case-insensitive `type`), `travel.flight` (allow `.` and Unicode combining marks in city names and case-insensitive `cabin_class`), `academic.citation` (case-insensitive `asc`/`desc` sort direction while retaining uppercase `X` ORCID check digit), `academic.paper` (`dx.doi.org` prefix and case-insensitive `sort`), and `academic.person` (accept lowercase `x` ORCID check digit).
+  - Prioritize selector fields (`type`, `op`, `operation`, `market`, `event_type`) during validation so selector errors are reported before dependent field errors.
+
+### Security and authentication
+
+- Reject API keys containing whitespace, control characters, or non-ASCII characters in `AnySearchApi` before sending any HTTP request.
+- Harden Extract pre-flight URL checks to block non-public IPv4 addresses embedded in NAT64 `64:ff9b::/96`, bare `local` hostnames, and explicit port `0`.
+- Remove the doc-illustrative `'Extraction failed.'` entry from `publicErrorMessages` so HTTP 422 responses consistently map to the fixed extraction error message while retaining `http_status: 422`, `code`, `error_code`, and `request_id`.
+
+### Tooling and cleanup
+
+- Improve Search, Batch Search, Capability Tag, Tag Parameters, and Extract descriptions for n8n AI Agent tool use (general vs vertical routing, `Capability → Get Sub-Domains` discovery, REST field names, Extract format/50,000-character limits, and untrusted external content warning).
+- Remove dead code (`scripts/sync-catalog.mjs`, `test/e2e/catalog-checks.mjs`, `test/acceptance.test.mjs`, and unused validation helpers), fix multi-year, single-year upper-bound, kebab/PascalCase, `dx.doi.org`, and case-insensitive esports/paper checks in `test/e2e/result-checks.mjs`, update stale raw GitHub smoke test URLs in `scripts/e2e.mjs` (`1.1.9` → `1.2.1`), and align `AGENTS.md` and GitHub workflow comments.
+
+### Verification
+
+- Offline checks: Prettier, strict TypeScript unused/unreachable checks, `npm run build`, `npm test` (151/151 passing), `npm run lint` (0 errors), and `npm run test:catalog` (17 domains, 40 tags, 206 fields, 26 required, 0 diffs at topology version 32).
+- Real n8n 2.49.8 on Node.js 26.12.1 (zero node-side errors; every outgoing body matched the entered request, all 89 local rejections stopped before HTTP, and zero secret leaks):
+  - Fault suite (`--faults`, no account/quota): 19/19 passed.
+  - Anonymous smoke suite (`--capabilities --smoke-only`, no API key): 9/10 live requests returned HTTP 200 and 12/12 wire/auth/diagnostics assertions passed (sole failure: upstream HTTP 422 on public IPv6 Extract target).
+  - Authenticated standard + AI Agent + focused suite: 44/45 workflows and 19/19 embedded faults passed (sole failure: transient upstream web fallback on focused `MU5137`, which passed in the catalog run).
+  - Authenticated 200-case catalog matrix plus 40-case HTTP 503 replay: 150/200 passed (148 initial plus 2 recovered on replay), 37 persistent upstream HTTP 503, 10 upstream content mismatches, and 3 upstream HTTP 400 on verbatim catalog examples.
+
+### Known upstream behavior
+
+- Under topology version 32, `business.company` (`ChineseEnterprise`), `business.people` (`PeopleSearch`), and `business.trade` (`GlobalBilateralTrade`) returned HTTP 400 `INVALID_REQUEST` even with verbatim catalog examples, while `GlobalLEI`, `USFilings`, and `EmailLookup` returned HTTP 200.
+- `/v1/extract` returned HTTP 422 `extract_failed` (`"Unable to extract content from the URL."`) on public IPv6 literal `https://[2606:4700:4700::1111]/help` (both anonymous and authenticated), while IPv4 `https://1.1.1.1/help` returned HTTP 200.
+- `finance.macro` sub-domain and `period` parameter descriptions disagree; live endpoints accept lookbacks such as `1y`, `2y`, `5y`, and `730d`. `travel.flight` `return_date: ""` and `adults: 0` returned HTTP 503; `academic.citation` lowercase `x` ORCID returned HTTP 503 while uppercase `X` returned HTTP 200; and `/v1/sub-domains` returns HTTP 502 for unknown, empty, or comma-separated `domain` values.
+- Ongoing upstream HTTP 503 `SERVICE_UNAVAILABLE` affected `academic.paper`, `academic.person`, `business.trade` (`USImportExport`), `finance.news` long-form sources, `finance.screen`, `legal.enforcement`, `legal.judicial`, `legal.legislation`, and parts of `social_media.social_media`, alongside ongoing content mismatches (`ip.global` applicant, LinkedIn, `x_media`, `legal.legislation` collections) and intermittent `travel.flight_status` fallback/503.
+
 ## 1.2.1 (2026-11-30)
 
 ### Capability catalog

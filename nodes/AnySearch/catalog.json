@@ -1,7 +1,7 @@
 {
   "reviewed": "2026-11-30",
   "source": "https://api.anysearch.com/v1/sub-domains",
-  "topology_version": 30,
+  "topology_version": 32,
   "tags": {
     "academic.citation": {
       "filter": {

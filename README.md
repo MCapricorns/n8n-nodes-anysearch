@@ -88,7 +88,7 @@ Submit a public absolute `http://` or `https://` URL to extract its title and cl
 
 ## Capability Catalog
 
-Vertical searches validate `tag` and `params` locally against the bundled AnySearch capability catalog (topology version `30`: **17 domains**, **40 tags**, **206 parameters**, **26 required**):
+Vertical searches validate `tag` and `params` locally against the bundled AnySearch capability catalog (topology version `32`: **17 domains**, **40 tags**, **206 parameters**, **26 required**):
 
 - Unknown tags, unsupported fields, missing required fields, malformed values, and unmet parameter conditions are rejected locally before sending any request.
 - Validated parameters are sent exactly as entered — no silent defaults or value rewriting.
