@@ -10,13 +10,21 @@ export type CapabilityRuleMap = Record<
 	string,
 	{
 		fields?: Record<string, FieldRule>;
-		check?: (params: IDataObject, query: string) => string | undefined;
+		check?: (params: IDataObject) => string | undefined;
 	}
 >;
 
 export function choice(...values: string[]): FieldRule {
 	return {
 		matches: (value) => typeof value === 'string' && values.includes(value),
+		expected: values.join(', '),
+	};
+}
+
+export function choiceInsensitive(...values: string[]): FieldRule {
+	const allowed = new Set(values.map((entry) => entry.toLowerCase()));
+	return {
+		matches: (value) => typeof value === 'string' && allowed.has(value.toLowerCase()),
 		expected: values.join(', '),
 	};
 }
@@ -95,10 +103,16 @@ function validDate(value: string, pattern: RegExp): boolean {
 	);
 }
 
+function isFourDigitYear(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 1000 && value <= 9999;
+}
+
 export function dateValue(...formats: DateFormat[]): FieldRule {
+	const allowsYearNumber = formats.includes('YYYY');
 	return {
 		matches: (value) =>
-			typeof value === 'string' && formats.some((entry) => validDate(value, datePatterns[entry])),
+			(allowsYearNumber && isFourDigitYear(value)) ||
+			(typeof value === 'string' && formats.some((entry) => validDate(value, datePatterns[entry]))),
 		expected: `a valid date in ${formats.join(' or ')} format`,
 	};
 }
@@ -118,6 +132,7 @@ function yearFirstPattern(value: string): RegExp | undefined {
 export const providerDate: FieldRule = {
 	expected: 'a date with a valid calendar month and day when supplied',
 	matches(value) {
+		if (isFourDigitYear(value)) return true;
 		if (typeof value !== 'string' || value.trim() === '') return false;
 		const text = value.trim();
 		const pattern = yearFirstPattern(text);
@@ -126,10 +141,12 @@ export const providerDate: FieldRule = {
 };
 
 // YYYY (single year), YYYY-YYYY (range), YYYY- (lower bound) or -YYYY (upper bound).
-export const yearRange: FieldRule = format(
-	/^(?:\d{4}(?:-\d{4})?|\d{4}-|-\d{4})$/,
-	'YYYY, YYYY-YYYY, YYYY-, or -YYYY',
-);
+const yearRangePattern = /^(?:\d{4}(?:-\d{4})?|\d{4}-|-\d{4})$/;
+export const yearRange: FieldRule = {
+	matches: (value) =>
+		isFourDigitYear(value) || (typeof value === 'string' && yearRangePattern.test(value)),
+	expected: 'YYYY, YYYY-YYYY, YYYY-, or -YYYY',
+};
 
 // A positive number of days, such as 7d or 30d.
 export const dayRange: FieldRule = format(
@@ -148,9 +165,11 @@ export const lookback: FieldRule = format(
 export function dateRange(dateTime = false): FieldRule {
 	const day = dateValue('YYYY-MM-DD');
 	const time = dateTime
-		? '(?:[T ](?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?(?:Z|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d)?)?'
+		? '(?:[T ](?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d)?)?'
 		: '';
-	const pattern = new RegExp(`^(\\d{4}-\\d{2}-\\d{2}${time})?\\.\\.(\\d{4}-\\d{2}-\\d{2}${time})?$`);
+	const pattern = new RegExp(
+		`^(\\d{4}-\\d{2}-\\d{2}${time})?\\.\\.(\\d{4}-\\d{2}-\\d{2}${time})?$`,
+	);
 	return {
 		matches(value) {
 			if (typeof value !== 'string') return false;
@@ -199,7 +218,9 @@ export function quarter(quarterEndOnly = false): FieldRule {
 			if (/^\d{4}(?:Q[1-4])?$/.test(value)) return true;
 			return day.matches(value, {}) && (!quarterEndOnly || ends.some((end) => value.endsWith(end)));
 		},
-		expected: quarterEndOnly ? 'YYYY, YYYYQn, or a quarter-end date' : 'YYYY, YYYYQn, or YYYY-MM-DD',
+		expected: quarterEndOnly
+			? 'YYYY, YYYYQn, or a quarter-end date'
+			: 'YYYY, YYYYQn, or YYYY-MM-DD',
 	};
 }
 
@@ -219,9 +240,7 @@ const currencyCodes = new Set(
 	SLE SLL SOS SRD SRG SSP STD STN SUR SVC SYP SZL THB TJR TJS TMM TMT TND TOP TPE TRL TRY
 	TTD TWD TZS UAH UAK UGS UGW UGX USD USN USS UYI UYN UYP UYU UYW UZS VEB VED VEF VES VNC
 	VND VUV WST XAD XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XEU XFO XFU XOF XPD XPF XPT XRE
-	XSU XTS XUA XXX YDD YER YUD YUM YUN ZAL ZAR ZMK ZMW ZRN ZRZ ZWC ZWD ZWG ZWL ZWN ZWR`.split(
-		/\s+/,
-	),
+	XSU XTS XUA XXX YDD YER YUD YUM YUN ZAL ZAR ZMK ZMW ZRN ZRZ ZWC ZWD ZWG ZWL ZWN ZWR`.split(/\s+/),
 );
 
 export const currency: FieldRule = {
@@ -247,7 +266,9 @@ const languageCodes = new Set(
 
 export const language: FieldRule = {
 	matches: (value) =>
-		typeof value === 'string' && /^[a-zA-Z]{2}$/.test(value) && languageCodes.has(value.toLowerCase()),
+		typeof value === 'string' &&
+		/^[a-zA-Z]{2}$/.test(value) &&
+		languageCodes.has(value.toLowerCase()),
 	expected: 'a two-letter ISO 639-1 language code',
 };
 

@@ -11,7 +11,16 @@ export function readAnySearchApiKey(value: unknown): string | undefined {
 	if (typeof value !== 'string') {
 		throw new Error('The selected credential must contain an API Key string.');
 	}
-	return value.trim() || undefined;
+	const trimmed = value.trim();
+	if (trimmed === '') {
+		return undefined;
+	}
+	if (!/^[\x21-\x7e]+$/.test(trimmed)) {
+		throw new Error(
+			'API Key must contain visible ASCII characters without spaces or control characters.',
+		);
+	}
+	return trimmed;
 }
 
 export class AnySearchApi implements ICredentialType {

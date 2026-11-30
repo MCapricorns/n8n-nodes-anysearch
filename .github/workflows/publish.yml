@@ -38,12 +38,10 @@
 #
 # ─── RELEASE PROCESS ───────────────────────────────────────────────────────────
 #
-# Run the following command locally to start an interactive release:
-#
-#   npm run release
-#
-# This will lint, build, prompt for a version bump, update the changelog,
-# commit, tag, and push — which triggers this workflow to publish to npm.
+# Follow the Release section in AGENTS.md: verify tags and npm versions, update
+# package.json and CHANGELOG.md, run local verification, commit and push main,
+# then push an annotated version tag (e.g. `1.2.2`, no `v` prefix).
+# This workflow runs `npm test` and `npm run release` in CI to publish to npm with provenance.
 
 name: Publish
 

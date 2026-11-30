@@ -18,24 +18,24 @@ const node = {
 	parameters: {},
 };
 
-function assertFieldError(tag, field, params, query) {
-	assert.throws(() => capabilityParameters(node, tag, params, query), {
+function assertFieldError(tag, field, params) {
+	assert.throws(() => capabilityParameters(node, tag, params), {
 		name: 'NodeOperationError',
 		message: new RegExp(`\\b${field}\\b`, 'i'),
 	});
 }
 
-function assertRequestError(tag, params, query, message) {
-	assert.throws(() => capabilityParameters(node, tag, params, query), {
+function assertRequestError(tag, params, message) {
+	assert.throws(() => capabilityParameters(node, tag, params), {
 		name: 'NodeOperationError',
 		message,
 	});
 }
 
 test('the compiled validator accepts all positive fixtures, covers the catalog, and leaves inputs intact', () => {
-	const outputs = cases.map(({ tag, query, params }) => {
+	const outputs = cases.map(({ tag, params }) => {
 		const input = Object.freeze(structuredClone(params));
-		const result = capabilityParameters(node, tag, input, query);
+		const result = capabilityParameters(node, tag, input);
 		// Parameters reach the API exactly as provided; the node adds no defaults.
 		assert.deepEqual(result, params, tag);
 		assert.deepEqual(input, params, tag);
@@ -58,24 +58,22 @@ test('required flags, supported fields and tags come from the catalog', () => {
 			assertRequestError(
 				tag,
 				params,
-				sample.query,
 				new RegExp(`Provide required parameters for ${tag}:.*\\b${field}\\b`),
 			);
 		}
 		assertRequestError(
 			tag,
 			{ ...cases.find((entry) => entry.tag === tag)?.params, unsupported_field: 'value' },
-			'test',
 			new RegExp(`Unsupported parameters for ${tag}\\.`),
 		);
 	}
-	assertRequestError('security.intel', { ioc: 'example.com' }, 'test', /Unknown Capability Tag/);
-	assertRequestError('agriculture.fao', { domain: 'production' }, 'test', /Unknown Capability Tag/);
+	assertRequestError('security.intel', { ioc: 'example.com' }, /Unknown Capability Tag/);
+	assertRequestError('agriculture.fao', { domain: 'production' }, /Unknown Capability Tag/);
 });
 
 test('catalog fields reject objects and arrays', () => {
 	const failures = new Set();
-	for (const { tag, query, params } of cases) {
+	for (const { tag, params } of cases) {
 		for (const field of Object.keys(params ?? {})) {
 			for (const [kind, value] of [
 				['object', Object.freeze({ invalid: true })],
@@ -83,7 +81,7 @@ test('catalog fields reject objects and arrays', () => {
 			]) {
 				const input = Object.freeze({ ...params, [field]: value });
 				try {
-					assertFieldError(tag, field, input, query);
+					assertFieldError(tag, field, input);
 					assert.equal(input[field], value);
 				} catch (error) {
 					failures.add(`${tag}.${field} with an ${kind}\n${error.message}`);
@@ -96,7 +94,13 @@ test('catalog fields reject objects and arrays', () => {
 
 test('documented scalar constraints reject malformed values across capability groups', () => {
 	for (const [tag, params, field] of [
+		['business.jobs', { type: 'GeneralJobs', salary_min: -50000 }, 'salary_min'],
+		['business.jobs', { type: 'GeneralJobs', salary_min: '-50000' }, 'salary_min'],
+		['business.jobs', { type: 'GeneralJobs', salary_min: 80000.5 }, 'salary_min'],
+		['business.jobs', { type: 'GeneralJobs', salary_min: '80000.5' }, 'salary_min'],
+		['business.jobs', { type: 'GeneralJobs', salary_min: 'abc' }, 'salary_min'],
 		['business.trade', { type: 'GlobalBilateralTrade', hs_code: '847' }, 'hs_code'],
+		['business.trade', { type: 'GlobalBilateralTrade', date_start: 999 }, 'date_start'],
 		['energy.electricity', { type: 'GlobalElectricity', metric: 'invalid_metric' }, 'metric'],
 		['energy.production', { type: 'USEnergyData', frequency: 'fortnightly' }, 'frequency'],
 		['finance.quote', { market: 'US', type: 'stock', symbol: 'AAPL', period: '0d' }, 'period'],
@@ -145,6 +149,22 @@ test('documented scalar constraints reject malformed values across capability gr
 		['finance.calendar', { market: 'CN', type: 'earnings', date_type: 'listing' }, 'date_type'],
 		[
 			'finance.calendar',
+			{ market: 'US', type: 'dividends', date_type: 'implementation' },
+			'date_type',
+		],
+		['finance.calendar', { market: 'US', type: 'ipos', date_type: 'subscription' }, 'date_type'],
+		[
+			'finance.calendar',
+			{ market: 'CN', type: 'corporate_action', event_type: 'repurchase', date_type: 'float' },
+			'date_type',
+		],
+		[
+			'finance.calendar',
+			{ market: 'CN', type: 'corporate_action', event_type: 'dividend', date_type: 'float' },
+			'event_type',
+		],
+		[
+			'finance.calendar',
 			{ market: 'CN', type: 'corporate_action', event_type: 'dividend' },
 			'event_type',
 		],
@@ -169,6 +189,16 @@ test('documented scalar constraints reject malformed values across capability gr
 		[
 			'finance.calendar',
 			{ market: 'US', type: 'economic', date_range: '2026-13-01..2026-12-31' },
+			'date_range',
+		],
+		[
+			'finance.calendar',
+			{ market: 'US', type: 'earnings', date_range: '2026-11-01..2027-01-30' },
+			'date_range',
+		],
+		[
+			'finance.calendar',
+			{ market: 'US', type: 'earnings', date_range: '2026-12-10..2026-12-01' },
 			'date_range',
 		],
 		['finance.calendar', { market: 'US', type: 'flash' }, 'type'],
@@ -197,7 +227,9 @@ test('documented scalar constraints reject malformed values across capability gr
 			{ market: 'US', type: 'income', symbol: 'AAPL', selection: 'oldest' },
 			'selection',
 		],
-		['finance.macro', { market: 'US', type: 'cpi', period: '5y' }, 'period'],
+		['finance.macro', { market: 'US', type: 'cpi', period: '5w' }, 'period'],
+		['finance.macro', { market: 'US', type: 'cpi', period: '0d' }, 'period'],
+		['finance.macro', { market: 'US', type: 'cpi', period: 'invalid_xyz' }, 'period'],
 		['finance.macro', { market: 'US', type: 'cpi', measure: 'yoy' }, 'measure'],
 		['finance.macro', { market: 'CN', type: 'cpi', measure: 'period' }, 'measure'],
 		['finance.macro', { market: 'CN', type: 'lpr', tenor: '3m' }, 'tenor'],
@@ -211,6 +243,11 @@ test('documented scalar constraints reject malformed values across capability gr
 		[
 			'finance.news',
 			{ market: 'US', type: 'general', date_range: '2026-11-20T25:00:00Z..2026-11-27' },
+			'date_range',
+		],
+		[
+			'finance.news',
+			{ market: 'US', type: 'general', date_range: '2026-11-20T10:00:00.Z..2026-11-27' },
 			'date_range',
 		],
 		['finance.news', { market: 'US', type: 'flash' }, 'type'],
@@ -231,6 +268,9 @@ test('documented scalar constraints reject malformed values across capability gr
 		['gaming.store', { region: 'usa' }, 'region'],
 		['social_media.social_media', { type: 'linkedin_feed' }, 'type'],
 		['academic.paper', { year: '2019/2018' }, 'year'],
+		['academic.paper', { min_citations: -1 }, 'min_citations'],
+		['academic.paper', { min_citations: '-1' }, 'min_citations'],
+		['academic.paper', { min_citations: 1.5 }, 'min_citations'],
 		['academic.person', { orcid: '0000-0002-1825-0098' }, 'orcid'],
 		['legal.judicial', { judgment_date: '2023-02-29' }, 'judgment_date'],
 		['security.threat_intel', { target: 'APT29', type: 'botnet' }, 'type'],
@@ -256,6 +296,12 @@ test('documented scalar constraints reject malformed values across capability gr
 			'max_stops',
 		],
 		['travel.flight', { departure: "Xi'an", arrival: 'Beijing', date: '2027-01-10' }, 'departure'],
+		['travel.flight', { departure: '.Paris', arrival: 'Beijing', date: '2027-01-10' }, 'departure'],
+		[
+			'travel.flight',
+			{ departure: 'St.. Louis', arrival: 'Beijing', date: '2027-01-10' },
+			'departure',
+		],
 		['travel.flight', { departure: 'PEK', arrival: 'SHA', date: '2027-02-29' }, 'date'],
 		[
 			'travel.flight',
@@ -277,16 +323,23 @@ test('documented scalar constraints reject malformed values across capability gr
 		['academic.citation', { id: DOI, op: 'citations', filter: 'creation:>2020,' }, 'filter'],
 		['academic.citation', { id: DOI, op: 'citations', sort: 'creation:down' }, 'sort'],
 		['academic.citation', { id: DOI, op: 'related' }, 'op'],
+		['academic.citation', { op: 'related', id: '' }, 'op'],
 		['academic.dataset', { year: '20' }, 'year'],
+		['academic.dataset', { year: 999 }, 'year'],
+		['academic.dataset', { year: 10000 }, 'year'],
+		['academic.dataset', { year: 2024.5 }, 'year'],
 		['academic.dataset', { resource_type: 'SoftwarePackage' }, 'resource_type'],
 		['academic.dataset', { resource_type: 'd-a-t-a-s-e-t' }, 'resource_type'],
 		['academic.dataset', { resource_type: '--dataset--' }, 'resource_type'],
 		['agriculture.stats', { item: 'Wheat', domain: 'crops' }, 'domain'],
 		['agriculture.stats', { item: 'Wheat', year: '2024;' }, 'year'],
 		['agriculture.stats', { item: 'Wheat', year: '20' }, 'year'],
+		['agriculture.stats', { item: 'Wheat', year: 20 }, 'year'],
+		['agriculture.stats', { item: 'Wheat', year: 2024.5 }, 'year'],
+		['agriculture.stats', { item: 'Wheat', year: '2020-2022' }, 'year'],
 		['code.snippet', { regex: 'yes' }, 'regex'],
 	]) {
-		assertFieldError(tag, field, params, 'test');
+		assertFieldError(tag, field, params);
 	}
 });
 
@@ -296,25 +349,51 @@ test('documented formats accept every listed representation', () => {
 			'academic.citation',
 			{ id: DOI, op: 'citations', filter: 'creation:>2020,author_sc:no', sort: 'creation:desc' },
 		],
+		[
+			'academic.citation',
+			{ id: DOI, op: 'citations', filter: 'creation:>2020, author_sc:no', sort: 'creation:DESC' },
+		],
 		['academic.citation', { id: DOI, op: 'references', sort: 'citing:asc' }],
 		['academic.citation', { id: '', op: 'metadata', type: 'journal_article,preprint' }],
 		['academic.citation', { id: '', year: '2023' }],
+		['academic.citation', { id: '', year: 2023 }],
 		['academic.citation', { id: '', year: '2021-2023' }],
 		['academic.citation', { id: '', year: '2021-' }],
 		['academic.citation', { id: '', year: '-2023' }],
 		['academic.dataset', { year: '2020' }],
+		['academic.dataset', { year: 2024 }],
 		['academic.dataset', { year: '2020-2025' }],
 		['academic.dataset', { year: '2020-' }],
 		['academic.dataset', { year: '-2025' }],
 		['academic.dataset', { resource_type: 'InteractiveResource' }],
 		['academic.dataset', { resource_type: 'interactive-resource' }],
 		['academic.dataset', { resource_type: 'output-management-plan' }],
+		['academic.paper', { year: 2020, min_citations: 5, sort: 'CITED' }],
+		['academic.paper', { min_citations: 0, doi: 'https://dx.doi.org/' + DOI }],
+		['academic.person', { orcid: '0000-0002-1694-233x' }],
+		['academic.person', { orcid: '0000-0002-1694-233X' }],
 		['agriculture.stats', { item: '15', year: '2020,2021,2022' }],
+		['agriculture.stats', { item: '15', year: '2020, 2021' }],
+		['agriculture.stats', { item: '15', year: 2024 }],
+		['business.jobs', { type: 'GeneralJobs', salary_min: 0 }],
+		['business.jobs', { type: 'GeneralJobs', salary_min: 80000 }],
+		['business.jobs', { type: 'GeneralJobs', salary_min: '80000' }],
+		['business.trade', { type: 'GlobalBilateralTrade', date_start: 2023 }],
 		['code.snippet', { regex: true }],
 		['code.snippet', { regex: 'false' }],
+		['finance.calendar', { market: 'US', type: 'economic', currency: 'usd' }],
 		['finance.calendar', { market: 'US', type: 'economic', date_range: '2026-11-20..2026-12-31' }],
+		['finance.calendar', { market: 'US', type: 'earnings', date_range: '2026-11-01..2027-01-29' }],
+		['finance.calendar', { market: 'CN', type: 'earnings', date_range: '2026-01-01..2026-12-31' }],
 		['finance.calendar', { market: 'US', type: 'economic', date_range: '2026-11-20..' }],
 		['finance.calendar', { market: 'US', type: 'economic', date_range: '..2026-12-31' }],
+		['finance.calendar', { market: 'CN', type: 'dividends', date_type: 'implementation' }],
+		['finance.calendar', { market: 'US', type: 'ipos', date_type: 'listing' }],
+		['finance.calendar', { market: 'CN', type: 'ipos', date_type: 'subscription' }],
+		[
+			'finance.calendar',
+			{ market: 'CN', type: 'corporate_action', event_type: 'unlock', date_type: 'float' },
+		],
 		['finance.calendar', { market: 'CN', type: 'earnings', period: '30d' }],
 		['finance.calendar', { market: 'CN', type: 'earnings', report_period: '2026' }],
 		['finance.calendar', { market: 'CN', type: 'earnings', report_period: '2026Q3' }],
@@ -323,6 +402,10 @@ test('documented formats accept every listed representation', () => {
 			'finance.fundamental',
 			{ market: 'US', type: 'overview', symbol: 'AAPL', report_period: '2026-09-30' },
 		],
+		[
+			'finance.fundamental',
+			{ market: 'US', type: 'metrics', symbol: 'AAPL', metric_ids: 'pe_ttm, pb, roe' },
+		],
 		['finance.fundamental', { market: 'US', type: 'income', symbol: 'AAPL', report_basis: 'ttm' }],
 		[
 			'finance.fundamental',
@@ -330,12 +413,23 @@ test('documented formats accept every listed representation', () => {
 		],
 		['finance.macro', { market: 'CN', type: 'shibor', tenor: 'on' }],
 		['finance.macro', { market: 'CN', type: 'gdp', measure: 'period', period: '45d' }],
+		['finance.macro', { market: 'US', type: 'cpi', period: '1y' }],
+		['finance.macro', { market: 'US', type: 'cpi', period: '2y' }],
+		['finance.macro', { market: 'US', type: 'cpi', period: '5y' }],
+		['finance.macro', { market: 'US', type: 'cpi', period: '730d' }],
 		[
 			'finance.news',
 			{ market: 'US', type: 'general', date_range: '2026-11-20T10:00:00Z..2026-11-27' },
 		],
+		[
+			'finance.news',
+			{ market: 'US', type: 'general', date_range: '2026-11-20T10:00:00.000Z..2026-11-30' },
+		],
 		['finance.news', { market: 'US', type: 'transcript', symbol: 'AAPL', report_period: '2026Q4' }],
 		['finance.quote', { market: 'US', type: 'stock', symbol: 'AAPL', period: '1y' }],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'trading_activity' }],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'margin' }],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'moneyflow' }],
 		[
 			'finance.quote',
 			{ market: 'US', type: 'stock', symbol: 'AAPL', operation: 'history', frequency: '1mo' },
@@ -356,25 +450,37 @@ test('documented formats accept every listed representation', () => {
 		['finance.screen', { market: 'US', type: 'stock', page: 2 }],
 		['finance.screen', { market: 'US', type: 'stock', sector: 'Consumer Staples' }],
 		['travel.flight', { departure: 'New York', arrival: 'SFO', date: '15/06/2026' }],
+		['travel.flight', { departure: 'St. Louis', arrival: 'São Paulo', date: '15/06/2026' }],
+		['travel.flight', { departure: 'Sa\u0303o Paulo', arrival: 'D.C.', date: '15/06/2026' }],
 		[
 			'travel.flight',
-			{ departure: 'PEK', arrival: 'SHA', date: '2026-06-15', currency: 'usd', adults: '2' },
+			{
+				departure: 'PEK',
+				arrival: 'SHA',
+				date: '2026-06-15',
+				cabin_class: 'economy',
+				currency: 'usd',
+				adults: '2',
+			},
 		],
 		['travel.flight', { departure: 'PEK', arrival: 'SHA', date: '2026-06-15', return_date: '' }],
 		['travel.flight', { departure: 'PEK', arrival: 'SHA', date: '2026-06-15', max_stops: 1 }],
 		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK', date: '20261126' }],
 		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK', date: '2026/11/26' }],
 		['travel.flight_status', { flight_number: 'CA981', departure: 'pek' }],
+		['travel.flight_status', { flight_number: 'CA981', departure: '' }],
 		['security.asset', { target: 'https://example.com/path' }],
 		['security.asset', { target: '2001:db8::1' }],
 		['security.malware', { ioc: 'd41d8cd98f00b204e9800998ecf8427e' }],
 		['security.threat_intel', { target: 'T1566' }],
 		['security.threat_intel', { target: 'S0002', type: 'software' }],
 		['security.threat_intel', { target: 'https://example.com/path', type: 'url' }],
+		['security.vuln', { type: 'cve', value: 'CVE-2021-44228' }],
 		[
 			'gaming.esports',
 			{ type: 'leaderboard', region: 'kr', tier: 'GOLD', division: 'II', queue: 'RANKED_FLEX_SR' },
 		],
+		['gaming.esports', { type: 'leaderboard', region: 'NA1', tier: 'gold', division: 'ii' }],
 		[
 			'gaming.esports',
 			{
@@ -385,11 +491,13 @@ test('documented formats accept every listed representation', () => {
 				count: '3',
 			},
 		],
-		['gaming.esports', { type: 'player', region: 'kr' }],
+		['gaming.esports', { type: 'player', game_name: 'Hide on Bush#KR1', region: 'KR' }],
+		['gaming.esports', { type: 'champion_rotation', region: 'euw1' }],
 		['gaming.store', { language: 'ja', region: 'JP' }],
+		['gaming.store', { language: 'EN', region: 'US' }],
 	]) {
 		assert.deepEqual(
-			capabilityParameters(node, tag, params, 'test'),
+			capabilityParameters(node, tag, params),
 			params,
 			tag + ' ' + JSON.stringify(params),
 		);
@@ -481,7 +589,52 @@ test('conditions stated in field descriptions are enforced', () => {
 			{ id: DOI, op: 'metadata', sort: 'creation:desc' },
 			/Use filter and sort only with op citations or references/,
 		],
+		[
+			'finance.quote',
+			{ market: 'US', type: 'stock', operation: 'trading_activity' },
+			/Provide symbol for security-level quote operations/,
+		],
+		[
+			'finance.screen',
+			{ market: 'US', type: 'etf', sort: '-market_cap' },
+			/Use sort only when type is stock/,
+		],
+		[
+			'finance.screen',
+			{ market: 'CN', type: 'index_weight', symbol: '000300.SH', sort: '-market_cap' },
+			/Use sort only when type is stock/,
+		],
+		[
+			'finance.calendar',
+			{ market: 'CN', type: 'corporate_action', date_type: 'float' },
+			/Provide event_type when type is corporate_action/,
+		],
 		['gaming.esports', { type: 'player' }, /Provide region for gaming.esports type player/],
+		[
+			'gaming.esports',
+			{ type: 'player', region: 'kr' },
+			/Provide game_name for gaming.esports type player/,
+		],
+		[
+			'gaming.esports',
+			{ type: 'ranked', region: 'kr' },
+			/Provide game_name for gaming.esports type ranked/,
+		],
+		[
+			'gaming.esports',
+			{ type: 'mastery', region: 'kr' },
+			/Provide game_name for gaming.esports type mastery/,
+		],
+		[
+			'gaming.esports',
+			{ type: 'live_game', region: 'kr' },
+			/Provide game_name for gaming.esports type live_game/,
+		],
+		[
+			'gaming.esports',
+			{ type: 'match_detail' },
+			/Provide match_id for gaming.esports type match_detail/,
+		],
 		[
 			'gaming.esports',
 			{ type: 'leaderboard', region: 'kr', division: 'II' },
@@ -492,8 +645,13 @@ test('conditions stated in field descriptions are enforced', () => {
 			{ type: 'leaderboard', region: 'kr', tier: 'MASTER', division: 'I' },
 			/Use division only with a leaderboard tier from DIAMOND to IRON/,
 		],
+		[
+			'gaming.esports',
+			{ type: 'leaderboard', region: 'kr', tier: 'master', division: 'i' },
+			/Use division only with a leaderboard tier from DIAMOND to IRON/,
+		],
 	]) {
-		assertRequestError(tag, params, 'test', message);
+		assertRequestError(tag, params, message);
 	}
 });
 
@@ -502,13 +660,13 @@ test('explicit identifier standards and submission limits drive validation', () 
 		['academic.paper', { doi: '10.1234/Research data', language: 'he' }],
 		['legal.enforcement', { currency: 'XCG' }],
 	]) {
-		assert.deepEqual(capabilityParameters(node, tag, params, 'test'), params);
+		assert.deepEqual(capabilityParameters(node, tag, params), params);
 	}
-	assertFieldError('academic.paper', 'language', { language: 'iw' }, 'test');
-	assertFieldError('academic.paper', 'doi', { doi: '10.1234/Research\tdata' }, 'test');
-	assertFieldError('legal.enforcement', 'currency', { currency: 'CNH' }, 'test');
+	assertFieldError('academic.paper', 'language', { language: 'iw' });
+	assertFieldError('academic.paper', 'doi', { doi: '10.1234/Research\tdata' });
+	assertFieldError('legal.enforcement', 'currency', { currency: 'CNH' });
 	const tooMany = Array(6).fill('CVE-2021-44228').join(',');
-	assertFieldError('security.vuln', 'value', { type: 'cve', value: tooMany }, tooMany);
+	assertFieldError('security.vuln', 'value', { type: 'cve', value: tooMany });
 });
 
 test('citation identifiers follow the support listed for each operation', () => {
@@ -528,12 +686,13 @@ test('citation identifiers follow the support listed for each operation', () => 
 		['citation-count', 'br/060/1'],
 		['reference-count', '0138-9130'],
 		['author', '0000-0002-1825-0097'],
+		['author', '0000-0002-1694-233X'],
 		['editor', 'ra/06250110138'],
 		['venue-citation-count', '0138-9130'],
 		['citation', '020011020023310019-020011020023310019'],
 	]) {
 		const params = { id, ...(op ? { op } : {}) };
-		assert.deepEqual(capabilityParameters(node, 'academic.citation', params, id), params);
+		assert.deepEqual(capabilityParameters(node, 'academic.citation', params), params);
 	}
 	for (const [op, id] of [
 		['metadata', '9781402096328'],
@@ -546,6 +705,7 @@ test('citation identifiers follow the support listed for each operation', () => 
 		['metadata', 'fake/1/2'],
 		['metadata', 'br/060/1/2'],
 		['author', '0000-0002-1825-0098'],
+		['author', '0000-0002-1694-233x'],
 		['author', '10.1038/s41586-021-03819-2'],
 		['citations', '0138-9130'],
 		['citations', '0000-0002-1825-0097'],
@@ -553,53 +713,54 @@ test('citation identifiers follow the support listed for each operation', () => 
 		['venue-citation-count', '10.1038/s41586-021-03819-2'],
 		['citation', '10.1038/s41586-021-03819-2'],
 	]) {
-		assertFieldError('academic.citation', 'id', { id, op }, id);
+		assertFieldError('academic.citation', 'id', { id, op });
 	}
 });
 
 test('a citation keyword search needs no identifier and a structured operation needs one', () => {
 	for (const params of [{ op: 'metadata' }, { type: 'preprint', year: '2021' }]) {
-		assert.deepEqual(capabilityParameters(node, 'academic.citation', params, 'preprints'), params);
+		assert.deepEqual(capabilityParameters(node, 'academic.citation', params), params);
 	}
-	assertFieldError(
-		'academic.citation',
-		'type',
-		{ type: 'preprint', id: '10.1038/s41586-021-03819-2' },
-		'preprint',
-	);
+	assertFieldError('academic.citation', 'type', {
+		type: 'preprint',
+		id: '10.1038/s41586-021-03819-2',
+	});
 	for (const op of ['citations', 'references', 'author', 'citation']) {
-		assertRequestError(
-			'academic.citation',
-			{ op },
-			op,
-			new RegExp('Provide id for op ' + op + '\\.'),
-		);
+		assertRequestError('academic.citation', { op }, new RegExp('Provide id for op ' + op + '\\.'));
 	}
 });
 
-test('air quality locations are place names or coordinate pairs within the stated limits', () => {
+test('air quality locations are place names or single coordinate pairs within the stated limits', () => {
 	for (const location of [
+		'',
 		'Beijing',
 		'Beijing,Shanghai',
+		'Beijing，Shanghai',
 		'北京、上海和广州',
 		'38.9,-77.0',
-		'38.9, -77.0; 40.1,-73.9 and 51.5,-0.12',
-		'38.9,-77.0和40.1,-73.9',
-		// "max 3; extra names are ignored"
-		'1,2;3,4;5,6;7,8',
+		'38.9, -77.0',
 		'Beijing;38.9',
+		'Beijing;999,999',
 		'北'.repeat(120),
 	]) {
 		const params = { location };
-		assert.deepEqual(capabilityParameters(node, 'environment.aqi', params, location), params);
+		assert.deepEqual(capabilityParameters(node, 'environment.aqi', params), params);
 	}
 	for (const location of [
-		'',
+		'   ',
 		',',
 		' , ',
 		'38.9',
 		'38.9,',
 		',-77.0',
+		'38.9，-77.0',
+		'38.9,-77.0;',
+		'38.9,-77.0;40.1,-73.9',
+		'38.9,-77.0；40.1,-73.9',
+		'38.9,-77.0、40.1,-73.9',
+		'38.9, -77.0; 40.1,-73.9 and 51.5,-0.12',
+		'38.9,-77.0和40.1,-73.9',
+		'1,2;3,4;5,6;7,8',
 		'38.9,-77.0,120',
 		'1,2,3,4',
 		'91,10',
@@ -608,26 +769,26 @@ test('air quality locations are place names or coordinate pairs within the state
 		'Beijing\nShanghai',
 		'Beijing\u0000',
 	]) {
-		assertFieldError('environment.aqi', 'location', { location }, 'air quality');
+		assertFieldError('environment.aqi', 'location', { location });
 	}
 });
 
 test('image lookups choose the asset or discover mode', () => {
-	for (const type of ['asset', 'discover']) {
+	for (const type of ['asset', 'discover', 'ASSET', 'Discover']) {
 		const params = { type };
-		assert.deepEqual(capabilityParameters(node, 'resource.image', params, 'Eiffel Tower'), params);
+		assert.deepEqual(capabilityParameters(node, 'resource.image', params), params);
 	}
-	assertFieldError('resource.image', 'type', { type: 'gallery' }, 'Eiffel Tower');
+	assertFieldError('resource.image', 'type', { type: 'gallery' });
 });
 
 test('legislation titles accept any provider title or CFR title number', () => {
 	const tag = 'legal.legislation';
 	for (const title of [1, 51, 55, '40', 'Clean Air Act', ' 51 ']) {
 		const params = { jurisdiction: 'US', collection: 'CFR', title };
-		assert.deepEqual(capabilityParameters(node, tag, params, 'CFR'), params);
+		assert.deepEqual(capabilityParameters(node, tag, params), params);
 	}
 	for (const title of [0, 1.5, -1, '   ', '']) {
-		assertFieldError(tag, 'title', { jurisdiction: 'US', collection: 'CFR', title }, 'CFR');
+		assertFieldError(tag, 'title', { jurisdiction: 'US', collection: 'CFR', title });
 	}
 });
 
@@ -638,10 +799,12 @@ test('provider date examples reject impossible calendar values and preserve othe
 		['energy.production', 'date_start', 'USEnergyData', '2026-13', '2023-01'],
 		['ip.global', 'date_start', 'GlobalPatent', '20260229', '20240229'],
 	]) {
-		assertFieldError(tag, field, { type, [field]: invalid }, 'test');
-		for (const date of [valid, '2020', '2024-02-29', '2026-Q1']) {
+		assertFieldError(tag, field, { type, [field]: invalid });
+		assertFieldError(tag, field, { type, [field]: 999 });
+		assertFieldError(tag, field, { type, [field]: 2023.5 });
+		for (const date of [valid, '2020', 2023, '2024-02-29', '2026-Q1']) {
 			const params = { type, [field]: date };
-			assert.deepEqual(capabilityParameters(node, tag, params, 'test'), params);
+			assert.deepEqual(capabilityParameters(node, tag, params), params);
 		}
 	}
 });
@@ -657,13 +820,12 @@ test('removed catalog fields are rejected instead of being rewritten', () => {
 		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK', type: 'FlightStatus' }],
 		['academic.citation', { id: DOI, id_type: 'doi' }],
 	]) {
-		assertRequestError(tag, params, 'test', new RegExp(`Unsupported parameters for ${tag}\\.`));
+		assertRequestError(tag, params, new RegExp(`Unsupported parameters for ${tag}\\.`));
 	}
 	// Without the removed departure default, a flight number alone is incomplete.
 	assertRequestError(
 		'travel.flight_status',
 		{ flight_number: 'CA981' },
-		'CA981',
 		/Provide required parameters for travel\.flight_status: departure\./,
 	);
 });
@@ -682,6 +844,6 @@ test('electricity date filters are passed to the provider without imposing their
 		['2026-Q1', '2026-01'],
 	]) {
 		const params = { type, date_start, date_end };
-		assert.deepEqual(capabilityParameters(node, tag, params, 'test'), params);
+		assert.deepEqual(capabilityParameters(node, tag, params), params);
 	}
 });

@@ -1,4 +1,4 @@
-# Runs lint and the offline contract tests on every push and pull request.
+# Runs lint, offline unit/contract/acceptance tests, and live catalog checks on every push and pull request.
 # The publish workflow stays focused on release; this workflow is the regression gate.
 
 name: CI

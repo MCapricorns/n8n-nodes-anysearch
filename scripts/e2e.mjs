@@ -263,12 +263,12 @@ function addSmokeTests(credential) {
 		],
 		[
 			'Extract public JSON',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.1.9/package.json',
+			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.1/package.json',
 			/n8n-nodes-anysearch/i,
 		],
 		[
 			'Extract public plain text',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.1.9/README.md',
+			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.1/README.md',
 			/n8n-nodes-anysearch/i,
 		],
 		['Extract public IPv4', 'https://1.1.1.1/help', /cloudflare|1\.1\.1\.1/i],

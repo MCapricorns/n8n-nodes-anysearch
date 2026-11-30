@@ -20,7 +20,7 @@ Each parameter carries a `required` flag and a `description`. Read both. The doc
 
 1. **Mirror the catalog exactly.** Enforce the `required` flags and what a description states. Do not invent a rule, do not relax a stated one, and do not pass through a usage that the catalog does not define.
 2. **Enforce a condition only when the text states it**: "Required for …", "Required when …", "only with …", "Leaderboard only", "Used with …". A rule that depends on a selector (`type`, `op`, `market`) applies only to the values that the description lists.
-3. **Send parameters exactly as entered.** No defaults, no injected placeholders, no normalization. The only documented exception is an empty flight `return_date`, which means one-way.
+3. **Send parameters exactly as entered.** No defaults, no injected placeholders, no normalization. Empty strings are allowed only where the catalog or live service defines them: `travel.flight` `return_date`, `travel.flight_status` `departure`, `environment.aqi` `location`, and `academic.citation` `id` (for metadata keyword search).
 4. **When the live service differs from the catalog, keep following the catalog.** Record the observation under "Known upstream behavior" in `CHANGELOG.md` and report it. Do not add a local rule that copies what the service happens to do today.
 5. **Keep secrets and private bodies out of the repository.** HTTP 402 bodies can contain generated credentials: record only the status and request ID. Pass the API key through the environment and write test evidence outside the repository.
 6. **Do not add `overrides` or `resolutions` to `package.json`.** `@n8n/community-nodes/no-overrides-field` rejects them in `n8n-node lint` and community node verification, and forcing `zod` to v4 breaks `n8n-workflow` (`z.string().ip()`). Address vulnerabilities via compatible direct dependency upgrades and keep `package-lock.json` resolved against `https://registry.npmjs.org/`.
@@ -38,7 +38,7 @@ Run these steps in order. CI runs the comparison on every push and fails while t
    - `domainParameterRules.ts`, `marketParameterRules.ts`, `researchParameterRules.ts` and `technicalParameterRules.ts` hold the rules of each tag. Quote the part of the description that a rule implements in a comment.
    - A new field gets a rule for exactly what its description states, or no rule when it is free text. A removed field loses its rule; the node then rejects it as an unsupported parameter.
    - A stated condition becomes a `check` or a selector-scoped rule. Delete a rule when the catalog no longer states its limit.
-3. **Align the requests.** In `test/e2e/search-cases.json`, every catalog field must appear in at least one fixture, with a value that the live service accepts. Give a new field its own fixture, remove fixtures of removed fields, and keep each `query` unique. The focused cases in `capability-checks.mjs` find their request by query, so a fixture must not repeat a focused query.
+3. **Align the requests.** In `test/e2e/search-cases.json`, every catalog field must appear in at least one fixture, with a value that the live service accepts. Give a new field its own fixture and remove fixtures of removed fields. The focused cases in `capability-checks.mjs` find their request by query, so focused queries must be unique and must not repeat any query from `search-cases.json` or the standard E2E suite.
 4. **Align the local rejections.** In `test/e2e/capability-checks.mjs`, add one case for each new constraint:
    - `invalid(query, tag, params, ...fields)` expects a local rejection whose message names each field.
    - `rejected(query, tag, params, /message/)` expects a local rejection that matches the pattern.
@@ -63,16 +63,16 @@ A request that passes validation is sent as entered. AnySearch answers:
 
 | Response | n8n output |
 | --- | --- |
-| HTTP 400 | The missing field name when AnySearch reports it, `Invalid capability tag.` for `INVALID_TAG`, otherwise a general rejection. Request ID, business code and error code are kept. |
-| HTTP 401, 415, 422, 429, 502 | A fixed message for each status. |
+| HTTP 400 | The missing field name when AnySearch reports it, `Invalid capability tag.` for `INVALID_TAG`, sanitized `Invalid zone.` or `Invalid request body[ field: <field>].` messages, otherwise a general rejection. Request ID, business code and error code are kept. |
+| HTTP 401, 403, 415, 422, 429, 502 | A fixed message for each status (when not matched by a more specific rule or allowlisted public message). |
 | HTTP 402 | A quota message. Only the status and request ID are kept. |
 | HTTP 403 `access_temporarily_restricted` | Retry guidance. |
-| HTTP 503 | The service message `Search is temporarily unavailable. Retry, or retry as a general search.` |
+| HTTP 503 | The service message `Search is temporarily unavailable. Retry, or retry as a general search.` when returned by AnySearch (via the public message allowlist); otherwise `AnySearch returned HTTP 503.`. |
 | A public service message | The message itself, when it is in the allowlist in `AnySearch.node.ts`. Other upstream text stays private. |
 | Any other status | `AnySearch returned HTTP <status>.` |
 | A successful envelope with malformed data | An error that keeps the HTTP status, business code and request ID. |
 
-Errors carry the request ID, HTTP status and error code in `details`. Batch Search adds the query index and routes each failed query to the error output.
+Errors carry `request_id`, `http_status`, business `code`, and `error_code` in `details` (HTTP 402 retains only `http_status` and `request_id`). Batch Search adds `query_index` and routes each failed query to the error output.
 
 ## Verify
 

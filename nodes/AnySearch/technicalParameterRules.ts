@@ -1,11 +1,19 @@
 import type { IDataObject } from 'n8n-workflow';
 import type { CapabilityRuleMap, FieldRule } from './parameterRules';
-import { anyCaseCurrency, choice, dateValue, format, integer, wholeNumber } from './parameterRules';
+import {
+	anyCaseCurrency,
+	choice,
+	choiceInsensitive,
+	dateValue,
+	format,
+	integer,
+	wholeNumber,
+} from './parameterRules';
 
 const airport = format(/^[a-z]{3}$/i, 'a three-letter IATA airport code');
 // "IATA 3-letter airport or city code … or a city name"; names with an apostrophe do not resolve.
 const location = format(
-	/^(?:[a-z]{3}|\p{L}+(?:[ -]\p{L}+)*)$/iu,
+	/^(?:[a-z]{3}|(?:\p{L}\p{M}*)+(?:(?:\.[ -]?|[ -])(?:\p{L}\p{M}*)+)*\.?)$/iu,
 	'a three-letter IATA airport or city code, or a city name',
 );
 const count = integer(0);
@@ -162,18 +170,11 @@ function packageIdentifier(value: string): boolean {
 const cveId = /^CVE-\d{4}-\d{4,}$/i;
 const commitId = /^[a-f\d]{40}$/i;
 
-function identifiers(value: string, type: unknown): string[] {
-	return value.split(',').map((entry) => {
-		const identifier = entry.trim();
-		return type === 'package' ? identifier : identifier.toLowerCase();
-	});
-}
-
 const vulnerabilityValue: FieldRule = {
 	matches: (value, params) => {
 		if (typeof value !== 'string') return false;
 		const { type } = params;
-		const values = identifiers(value, type);
+		const values = value.split(',').map((entry) => entry.trim());
 		if (type === 'cve') return values.length <= 5 && values.every((id) => cveId.test(id));
 		if (type === 'commit') return values.every((id) => commitId.test(id));
 		if (type === 'package') return values.length <= 1000 && values.every(packageIdentifier);
@@ -201,21 +202,12 @@ export const technicalParameterRules: CapabilityRuleMap = {
 	},
 	'security.vuln': {
 		fields: { type: choice('cve', 'commit', 'package'), value: vulnerabilityValue },
-		check: (params, query) => {
-			if (typeof params.value !== 'string') return undefined;
-			const expected = new Set(identifiers(params.value, params.type));
-			const requested = new Set(identifiers(query, params.type));
-			if (requested.size !== expected.size || [...requested].some((id) => !expected.has(id))) {
-				return 'query must use the same identifiers as params.value';
-			}
-			return undefined;
-		},
 	},
 	'travel.flight': {
 		fields: {
 			adults: count,
 			arrival: location,
-			cabin_class: choice('Economy', 'Business', 'First', 'PremiumEconomy'),
+			cabin_class: choiceInsensitive('Economy', 'Business', 'First', 'PremiumEconomy'),
 			children: count,
 			currency: anyCaseCurrency,
 			date: flightDate,

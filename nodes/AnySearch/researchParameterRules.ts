@@ -3,6 +3,7 @@ import type { CapabilityRuleMap, FieldRule } from './parameterRules';
 import {
 	booleanValue,
 	choice,
+	choiceInsensitive,
 	commaSeparated,
 	currency,
 	dateValue,
@@ -18,27 +19,29 @@ const doi = format(
 	/^10\.\d+(?:\.\d+)*\/[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]+$/u,
 	'a DOI such as 10.1038/s41586-021-03819-2',
 );
-// "Accept a bare DOI, a doi: prefix, or an http(s)://doi.org/ URL."
+// "Accept a bare DOI, a doi: prefix, or an http(s)://doi.org/ URL." Live also accepts dx.doi.org.
 const doiLookup: FieldRule = {
 	matches: (value) =>
 		typeof value === 'string' &&
-		doi.matches(value.replace(/^(?:doi:|https?:\/\/doi\.org\/)/i, ''), {}),
+		doi.matches(value.replace(/^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/)/i, ''), {}),
 	expected:
-		'a DOI such as 10.1038/s41586-021-03819-2, with an optional doi: or http(s)://doi.org/ prefix',
+		'a DOI such as 10.1038/s41586-021-03819-2, with an optional doi: or http(s)://[dx.]doi.org/ prefix',
 };
 const textList = commaSeparated(format(/\S/, 'non-empty text'));
 const publicationDate = dateValue('YYYY', 'YYYY-MM', 'YYYY-MM-DD');
 const day = dateValue('YYYY-MM-DD');
-const citationCount = format(/^\d+$/, 'a non-negative integer string');
 const positiveInteger = integer(1);
 
-function validOrcid(value: unknown): boolean {
-	if (typeof value !== 'string' || !/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(value)) return false;
+function validOrcid(value: unknown, allowLowercaseX = false): boolean {
+	const pattern = allowLowercaseX
+		? /^\d{4}-\d{4}-\d{4}-\d{3}[\dXx]$/
+		: /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/;
+	if (typeof value !== 'string' || !pattern.test(value)) return false;
 	const digits = value.replace(/-/g, '');
 	let total = 0;
 	for (const digit of digits.slice(0, 15)) total = (total + Number(digit)) * 2;
 	const checkDigit = (12 - (total % 11)) % 11;
-	return digits[15] === (checkDigit === 10 ? 'X' : String(checkDigit));
+	return digits[15].toUpperCase() === (checkDigit === 10 ? 'X' : String(checkDigit));
 }
 
 // ISSNs and legacy ISBN-10 numbers use descending weights with a modulo 11 check.
@@ -74,7 +77,8 @@ const identifierTypes = new Map<string, (id: string) => boolean>([
 	['pmid', (id) => /^\d+$/.test(id)],
 	['issn', validIssn],
 	['isbn', validIsbn],
-	['orcid', validOrcid],
+	// OpenCitations returns HTTP 503 for lowercase x check digits; require uppercase X here.
+	['orcid', (id) => validOrcid(id)],
 	// OpenCitations Meta assigns IDs to these five entity types.
 	['omid', (id) => /^(?:br|ra|ar|re|id)\/\d+(?:\/\d+)?$/i.test(id)],
 	['oci', (id) => /^\d+-\d+$/.test(id)],
@@ -126,7 +130,7 @@ const citationFilter: FieldRule = {
 	matches: (value) =>
 		typeof value === 'string' &&
 		value.split(',').every((entry) => {
-			const match = /^([a-z_]+):[^,\s]+$/.exec(entry);
+			const match = /^([a-z_]+):[^,\s]+$/.exec(entry.trim());
 			return match !== null && citationFields.includes(match[1]);
 		}),
 	expected: `comma-separated field:value expressions using ${citationFields.join(', ')}`,
@@ -134,8 +138,12 @@ const citationFilter: FieldRule = {
 // "Single provider sort expression … Use field:order form, for example creation:desc."
 const citationSort: FieldRule = {
 	matches(value) {
-		const match = typeof value === 'string' ? /^([a-z_]+):(asc|desc)$/.exec(value) : null;
-		return match !== null && citationFields.includes(match[1]);
+		const match = typeof value === 'string' ? /^([a-z_]+):([a-z]+)$/i.exec(value) : null;
+		return (
+			match !== null &&
+			citationFields.includes(match[1]) &&
+			['asc', 'desc'].includes(match[2].toLowerCase())
+		);
 	},
 	expected: `field:asc or field:desc using ${citationFields.join(', ')}`,
 };
@@ -219,7 +227,7 @@ export const researchParameterRules: CapabilityRuleMap = {
 			authors: textList,
 			doi: doiLookup,
 			language,
-			min_citations: citationCount,
+			min_citations: integer(0),
 			open_access: booleanValue,
 			publication_type: commaSeparated(
 				choice(
@@ -234,7 +242,7 @@ export const researchParameterRules: CapabilityRuleMap = {
 					'other',
 				),
 			),
-			sort: choice('relevance', 'date_asc', 'date_desc', 'cited'),
+			sort: choiceInsensitive('relevance', 'date_asc', 'date_desc', 'cited'),
 			venue: textList,
 			year: yearRange,
 		},
@@ -242,7 +250,10 @@ export const researchParameterRules: CapabilityRuleMap = {
 	'academic.person': {
 		fields: {
 			affiliations: textList,
-			orcid: { matches: validOrcid, expected: 'a bare, checksum-valid ORCID' },
+			orcid: {
+				matches: (value) => validOrcid(value, true),
+				expected: 'a bare, checksum-valid ORCID',
+			},
 			research_areas: textList,
 			schools: textList,
 		},

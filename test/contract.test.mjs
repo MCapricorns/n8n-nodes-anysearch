@@ -429,6 +429,15 @@ test('extract trims valid URLs and rejects malformed or unsupported URLs before 
 		'https://example com',
 		'https://127.0.0.1',
 		'http://[::1]',
+		'https://local/',
+		'https://local./',
+		'https://example.com:0/',
+		'https://example.com:00/path',
+		'http://[64:ff9b::127.0.0.1]/',
+		'http://[64:ff9b::169.254.169.254]/',
+		'http://[64:ff9b::10.0.0.1]/',
+		'https://[64:ff9b::192.0.2.10]/',
+		'https://[64:ff9b::1]/',
 		'https://192.0.2.10/',
 		'https://198.18.0.1/',
 		'https://198.51.100.10/',
@@ -627,6 +636,28 @@ test('non-string keys fail in both node execution and the credential tester', as
 	const r = await runCase({ credentialData: data });
 	assert.match(r.message, /API Key string/);
 	assert.equal(r.requests.length, 0);
+});
+
+test('API keys with whitespace, control characters, or non-ASCII fail in node execution and authenticate', async () => {
+	for (const apiKey of [
+		'synthetic key',
+		'synthetic\nkey',
+		'synthetic\rkey',
+		'synthetic\tkey',
+		'synthetic\u0000key',
+		'密钥',
+		'synthetic_café',
+	]) {
+		const data = { apiKey };
+		await assert.rejects(
+			new AnySearchApi().authenticate(data, { url: 'https://api.anysearch.com/v1/domains' }),
+			/visible ASCII characters/,
+		);
+		const r = await runCase({ credentialData: data });
+		assert.equal(r.outcome, 'error');
+		assert.match(r.message, /visible ASCII characters/);
+		assert.equal(r.requests.length, 0);
+	}
 });
 
 test('a selected credential that cannot be read fails instead of falling back to anonymous', async () => {
@@ -939,6 +970,7 @@ test('both search operations apply the shared catalog validation and send parame
 	const examples = [
 		// Accepted: the request carries the parameters exactly as submitted.
 		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK' }, {}],
+		['travel.flight_status', { flight_number: 'CA981', departure: '' }, {}],
 		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK', date: '20261126' }, {}],
 		['finance.fundamental', { market: 'US', type: 'overview', symbol: 'AAPL' }, {}],
 		[
@@ -946,29 +978,48 @@ test('both search operations apply the shared catalog validation and send parame
 			{ market: 'CN', type: 'income', symbol: '600519.SH', report_period: '2026Q3' },
 			{},
 		],
+		[
+			'finance.fundamental',
+			{ market: 'US', type: 'metrics', symbol: 'AAPL', metric_ids: 'pe_ttm, pb, roe' },
+			{},
+		],
 		['finance.calendar', { type: 'earnings', symbol: 'AAPL' }, {}],
 		['finance.calendar', { market: 'US', type: 'earnings', symbol: 'AAPL', period: '90d' }, {}],
+		['finance.calendar', { market: 'US', type: 'economic', currency: 'usd' }, {}],
 		['finance.quote', { market: 'US', type: 'stock', symbol: 'AAPL' }, {}],
 		['finance.quote', { market: 'US', type: 'index', symbol: '^GSPC' }, {}],
 		['finance.quote', { market: 'GLOBAL', type: 'forex', symbol: 'EURUSD' }, {}],
 		['finance.quote', { market: 'US', type: 'stock', operation: 'group_performance' }, {}],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'trading_activity' }, {}],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'margin' }, {}],
+		['finance.quote', { market: 'CN', type: 'stock', operation: 'moneyflow' }, {}],
 		['finance.quote', { market: 'GLOBAL', type: 'commodity' }, {}],
 		['finance.news', { market: 'CN', type: 'long_form', news_src: 'caixin' }, {}],
+		['finance.macro', { market: 'US', type: 'cpi', period: '5y' }, {}],
 		['gaming.esports', { type: 'match_detail', match_id: 'EUW1_6723541890' }, {}],
 		['gaming.esports', { type: 'champion', region: 'unused', queue: 'unused', tier: 'unused' }, {}],
 		['gaming.esports', { type: 'leaderboard', region: 'unused' }, /\bregion\b/],
-		// The current catalog requires a region for player and leaderboard types.
-		['gaming.esports', { type: 'player', region: 'kr' }, {}],
+		['gaming.esports', { type: 'player', region: 'kr', game_name: 'Hide on Bush#KR1' }, {}],
+		['gaming.esports', { type: 'player', region: 'kr' }, /\bgame_name\b/],
+		['gaming.esports', { type: 'match_detail' }, /\bmatch_id\b/],
 		[
 			'gaming.esports',
-			{ type: 'mastery', game_name: 'Hide on Bush#KR1', region: 'kr', champion: 'Yasuo', count: 3 },
+			{
+				type: 'mastery',
+				game_name: 'Hide on Bush#KR1',
+				region: 'na1',
+				champion: 'Yasuo',
+				count: 3,
+			},
 			{},
 		],
-		['gaming.store', { language: 'zh', region: 'cn' }, {}],
-		['resource.image', { type: 'asset' }, {}],
+		['gaming.store', { language: 'EN', region: 'cn' }, {}],
+		['resource.image', { type: 'ASSET' }, {}],
 		['resource.image', { type: 'search' }, /\btype\b/],
+		['environment.aqi', { location: '' }, {}],
 		['environment.aqi', { location: '北京、上海和广州' }, {}],
 		['environment.aqi', { location: '38.9,' }, /\blocation\b/],
+		['environment.aqi', { location: '38.9,-77.0;40.1,-73.9' }, /\blocation\b/],
 		['environment.aqi', { location: 'Beijing,'.repeat(16) }, /\blocation\b/],
 		['environment.aqi', { location: 'Beijing\nShanghai' }, /\blocation\b/],
 		['gaming.store', { language: 'fr' }, /\blanguage\b/],
@@ -977,8 +1028,13 @@ test('both search operations apply the shared catalog validation and send parame
 		['academic.citation', { op: 'metadata', type: 'preprint', year: '2021' }, {}],
 		['academic.paper', { doi: 'doi:10.1038/s41586-021-03819-2' }, {}],
 		['academic.paper', { doi: 'https://doi.org/10.1038/s41586-021-03819-2' }, {}],
+		['academic.paper', { doi: 'https://dx.doi.org/10.1038/s41586-021-03819-2' }, {}],
 		['academic.paper', { doi: 'doi: 10.1038/s41586-021-03819-2' }, /\bdoi\b/],
-		['academic.paper', { doi: 'https://dx.doi.org/10.1038/s41586-021-03819-2' }, /\bdoi\b/],
+		['academic.paper', { min_citations: 5, sort: 'CITED' }, {}],
+		['academic.person', { orcid: '0000-0002-1694-233x' }, {}],
+		['security.vuln', { type: 'cve', value: 'CVE-2021-44228' }, {}],
+		['business.jobs', { type: 'GeneralJobs', salary_min: 80000 }, {}],
+		['business.jobs', { type: 'GeneralJobs', salary_min: -50000 }, /\bsalary_min\b/],
 		['academic.citation', { id: '06101801781-06180334099', op: 'citation' }, {}],
 		[
 			'academic.citation',
@@ -1123,9 +1179,19 @@ test('both search operations apply the shared catalog validation and send parame
 		['finance.calendar', { market: 'CN', type: 'corporate_action' }, /\bevent_type\b/],
 		['finance.calendar', { market: 'CN', type: 'trade_cal' }, /\bexchange\b/],
 		['finance.calendar', { market: 'US', type: 'earnings', period: '180d' }, /\bperiod\b/],
+		[
+			'finance.calendar',
+			{ market: 'US', type: 'earnings', date_range: '2026-11-01..2027-01-30' },
+			/\bdate_range\b/,
+		],
+		[
+			'finance.calendar',
+			{ market: 'US', type: 'dividends', date_type: 'implementation' },
+			/\bdate_type\b/,
+		],
 		['finance.calendar', { type: 'earnings', cn_code: '600519.SH' }, /unsupported parameters/i],
 		['finance.macro', { type: 'cpi' }, /\bmarket\b/],
-		['finance.macro', { market: 'US', type: 'cpi', period: '5y' }, /\bperiod\b/],
+		['finance.macro', { market: 'US', type: 'cpi', period: '5w' }, /\bperiod\b/],
 		['finance.macro', { market: 'US', type: 'pmi' }, /supports market CN only/],
 		['finance.news', { market: 'US', type: 'stock' }, /\bsymbol\b/],
 		[
@@ -1141,6 +1207,7 @@ test('both search operations apply the shared catalog validation and send parame
 			{ market: 'US', type: 'stock', dividend_yield: '0..150' },
 			/\bdividend_yield\b/,
 		],
+		['finance.screen', { market: 'US', type: 'etf', sort: '-market_cap' }, /\bsort\b/],
 		['finance.screen', { market: 'CN', type: 'index_weight' }, /\bsymbol\b/],
 		['gaming.esports', { type: 'player', game_name: 'Hide on Bush#KR1' }, /\bregion\b/],
 		['gaming.esports', { type: 'match_detail', match_id: null }, /\bmatch_id\b/],
@@ -1172,7 +1239,8 @@ test('both search operations apply the shared catalog validation and send parame
 			{ id: '33817056', filter: 'creation:>2020' },
 			/op citations or references/,
 		],
-		['academic.dataset', { year: 2020 }, /\byear\b/],
+		['academic.dataset', { year: 2020 }, {}],
+		['academic.dataset', { year: 20 }, /\byear\b/],
 		['academic.dataset', { resource_type: 'd-a-t-a-s-e-t' }, /\bresource_type\b/],
 		['agriculture.stats', { domain: 'production' }, /\bitem\b/],
 		['agriculture.stats', { item: 'Wheat', domain: 'crops' }, /\bdomain\b/],
@@ -1341,7 +1409,6 @@ test('documented API errors retain their status, message, and supplied codes in 
 		[400, 'At least one domain parameter is required.', undefined, subDomains],
 		[400, 'URL is invalid.', 'invalid_extract_url', extract],
 		[401, 'Invalid API key.', 'invalid_api_key'],
-		[422, 'Extraction failed.', 'extract_failed', extract],
 	]) {
 		const r = await runCase({
 			parameters,
@@ -1355,6 +1422,23 @@ test('documented API errors retain their status, message, and supplied codes in 
 		assert.equal(r.context.request_id, 'official-error-id');
 		assert.equal(r.context.code, -1);
 		assert.equal(r.context.error_code, errorCode);
+	}
+	for (const message of ['Unable to extract content from the URL.', 'Extraction failed.']) {
+		const r = await runCase({
+			parameters: extract,
+			statusCode: 422,
+			headers: { 'X-Request-ID': 'extract-422-id' },
+			response: { code: -1, message, error_code: 'extract_failed' },
+		});
+		assert.equal(r.requests.length, 1);
+		assert.equal(
+			r.message,
+			'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
+		);
+		assert.equal(r.context.http_status, 422);
+		assert.equal(r.context.request_id, 'extract-422-id');
+		assert.equal(r.context.code, -1);
+		assert.equal(r.context.error_code, 'extract_failed');
 	}
 });
 

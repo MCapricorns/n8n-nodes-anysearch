@@ -176,10 +176,15 @@ const platforms = {
 	tr: 'TR1',
 };
 
+function platformId(region) {
+	const key = String(region ?? '').toLowerCase();
+	return platforms[key] ?? key.toUpperCase();
+}
+
 function matchIdFromUrl(url) {
 	const match =
 		fromHost(url, ['leagueofgraphs.com']) && /^\/match\/([a-z]+\d*)\/(\d+)/i.exec(url.pathname);
-	if (match) return (platforms[match[1].toLowerCase()] ?? match[1].toUpperCase()) + '_' + match[2];
+	if (match) return platformId(match[1]) + '_' + match[2];
 	if (fromHost(url, ['riotgames.com']))
 		return /^\/lol\/match\/v5\/matches\/([A-Z]+\d*_\d+)\/?$/.exec(url.pathname)?.[1];
 }
@@ -235,12 +240,14 @@ function checkLeaderboard(result, url, params) {
 	// The live service links an individual leaderboard entry to the player's OP.GG profile.
 	const region =
 		fromHost(url, ['op.gg', 'u.gg', 'leagueofgraphs.com']) &&
-		/\/(?:summoners?|rankings)\/([^/]+)\//i.exec(url.pathname)?.[1].toLowerCase();
-	const expectedRegion = params.region.toLowerCase();
-	const recordRegion = typeof row.region === 'string' ? row.region.toLowerCase() : row.region;
+		/\/(?:summoners?|rankings)\/([^/]+)\//i.exec(url.pathname)?.[1];
+	const expectedPlatform = platformId(params.region);
+	const recordRegion = typeof row.region === 'string' ? row.region : undefined;
 	assert(
-		(region === expectedRegion || (!url && recordRegion === expectedRegion)) &&
-			(recordRegion == null || recordRegion === expectedRegion),
+		((region && platformId(region) === expectedPlatform) ||
+			(!url && recordRegion !== undefined && platformId(recordRegion) === expectedPlatform)) &&
+			(row.region == null ||
+				(recordRegion !== undefined && platformId(recordRegion) === expectedPlatform)),
 		'Expected a leaderboard entry for region ' + params.region,
 	);
 	assert(
@@ -258,14 +265,16 @@ function checkLeaderboard(result, url, params) {
 				.toUpperCase();
 		const tiers = [row.tier, titleTier].filter(Boolean);
 		assert(
-			tiers.length && tiers.every((tier) => tier === params.tier),
+			tiers.length &&
+				tiers.every((tier) => String(tier).toUpperCase() === params.tier.toUpperCase()),
 			'Expected leaderboard tier ' + params.tier,
 		);
 	}
 	if (params.division) {
 		const divisions = [row.rank, row.division].filter((value) => value != null);
 		assert(
-			divisions.length && divisions.every((value) => value === params.division),
+			divisions.length &&
+				divisions.every((value) => String(value).toUpperCase() === params.division.toUpperCase()),
 			'Expected leaderboard division ' + params.division,
 		);
 	}
@@ -292,7 +301,8 @@ function isProfileLink(url, params) {
 	const path = decodeURIComponent(url.pathname).replaceAll('+', ' ').toLowerCase();
 	const profile = /\/(?:summoners?|profile)\/([^/]+)\/([^/]+)\/?$/.exec(path);
 	return (
-		profile?.[1] === params.region.toLowerCase() &&
+		Boolean(profile) &&
+		platformId(profile[1]) === platformId(params.region) &&
 		(tagline
 			? profile[2] === name + '-' + tagline
 			: profile[2] === name || profile[2].startsWith(name + '-'))
@@ -305,7 +315,7 @@ function isMatchRow(result, url, params) {
 	const record = contentRecord(result.content);
 	return (
 		Boolean(matchId) &&
-		matchId.split('_')[0] === (platforms[params.region] ?? params.region.toUpperCase()) &&
+		matchId.split('_')[0] === platformId(params.region) &&
 		record?.matchId === matchId &&
 		typeof record.championName === 'string'
 	);
@@ -473,8 +483,8 @@ function checkPaper(result, url, params) {
 	const filters = Object.keys(params).filter((key) => key !== 'sort');
 	const missing = new Set(filters);
 	if (params.doi) {
-		// A DOI lookup accepts a bare DOI, a doi: prefix, or an http(s)://doi.org/ URL.
-		const requested = params.doi.replace(/^(?:doi:|https?:\/\/doi\.org\/)/i, '');
+		// A DOI lookup accepts a bare DOI, a doi: prefix, or an http(s)://[dx.]doi.org/ URL.
+		const requested = params.doi.replace(/^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/)/i, '');
 		const match = matchesDoi(result, url, requested);
 		if (match !== undefined) {
 			assert(match, 'Expected paper DOI ' + params.doi);
@@ -564,10 +574,11 @@ function checkPaper(result, url, params) {
 }
 
 function checkPaperOrder(sort, results) {
-	if (results.length < 2 || !['cited', 'date_asc', 'date_desc'].includes(sort)) return false;
+	const mode = String(sort).toLowerCase();
+	if (results.length < 2 || !['cited', 'date_asc', 'date_desc'].includes(mode)) return false;
 	const papers = results.map((result) => paperDetails(result, sourceUrl(result.url)));
 	const values = papers.map((paper) => {
-		if (sort === 'cited') return paper.citations;
+		if (mode === 'cited') return paper.citations;
 		if (new Set(paper.years).size > 1) return undefined;
 		if (typeof paper.date === 'string' && /^\d{4}(?:-\d{2}){0,2}$/.test(paper.date))
 			return paper.date;
@@ -582,11 +593,11 @@ function checkPaperOrder(sort, results) {
 			const left = typeof earlier === 'string' ? earlier.slice(0, precision) : earlier;
 			const right = typeof later === 'string' ? later.slice(0, precision) : later;
 			assert(
-				sort === 'date_asc' ? left <= right : left >= right,
+				mode === 'date_asc' ? left <= right : left >= right,
 				'Unexpected paper order for sort=' + sort,
 			);
 			distinct ||= left !== right;
-			if (left === right && sort !== 'cited' && precision < 10) sufficient = false;
+			if (left === right && mode !== 'cited' && precision < 10) sufficient = false;
 		}
 	}
 	return sufficient && distinct;
@@ -698,9 +709,19 @@ function checkLongFormNews(result, source) {
 function checkAgricultureStats(result, url, params) {
 	requireEvidence(fromHost(url, ['fao.org']), 'Not a FAOSTAT record for ' + params.item);
 	const text = [result.title, result.snippet, result.content].join('\n');
-	for (const field of ['item', 'area', 'partner', 'element', 'year']) {
+	for (const field of ['item', 'area', 'partner', 'element']) {
 		if (params[field] !== undefined)
-			assert(text.includes(params[field]), 'Expected ' + field + ' ' + params[field]);
+			assert(text.includes(String(params[field])), 'Expected ' + field + ' ' + params[field]);
+	}
+	if (params.year !== undefined) {
+		const years = String(params.year)
+			.split(',')
+			.map((year) => year.trim())
+			.filter(Boolean);
+		assert(
+			years.length > 0 && years.every((year) => text.includes(year)),
+			'Expected year ' + params.year,
+		);
 	}
 	return true;
 }
@@ -1084,8 +1105,9 @@ function checkSelectedResult(tag, params, result, query) {
 				.concat(figshareType)
 				.filter((type) => typeof type === 'string' && type.trim());
 			if (types.length) {
+				const normalizeType = (value) => value.toLowerCase().replace(/-/g, '');
 				assert(
-					types.every((value) => value.toLowerCase() === params.resource_type.toLowerCase()),
+					types.every((value) => normalizeType(value) === normalizeType(params.resource_type)),
 					'Unexpected dataset resource type',
 				);
 			}
@@ -1100,6 +1122,7 @@ function checkSelectedResult(tag, params, result, query) {
 		if (params.year !== undefined) {
 			// YYYY, YYYY-YYYY, YYYY- (lower bound) or -YYYY (upper bound).
 			const [start, end] = String(params.year).split('-');
+			const max = end === undefined ? start : end;
 			const years = records
 				.flatMap((row) => [row.publicationYear, row.publication_year])
 				.filter(
@@ -1109,7 +1132,7 @@ function checkSelectedResult(tag, params, result, query) {
 				.map(BigInt);
 			if (years.length) {
 				assert(
-					years.every((year) => (!start || year >= BigInt(start)) && (!end || year <= BigInt(end))),
+					years.every((year) => (!start || year >= BigInt(start)) && (!max || year <= BigInt(max))),
 					'Dataset publication year is outside the requested range',
 				);
 				checked.push('year');
@@ -1157,9 +1180,9 @@ function checkSelectedResult(tag, params, result, query) {
 		}
 		if (type === 'champion_rotation' && params.region) {
 			requireEvidence(url, 'No champion rotation link for region ' + params.region);
-			assert.equal(
-				url.searchParams.get('region'),
-				params.region.toLowerCase(),
+			const observed = url.searchParams.get('region');
+			assert(
+				observed && platformId(observed) === platformId(params.region),
 				'Expected the champion rotation of region ' + params.region,
 			);
 			return true;

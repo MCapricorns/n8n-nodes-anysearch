@@ -1079,7 +1079,6 @@ test('catalog distinguishes unverified filters, source mismatches and nonempty-o
 });
 
 test('record identity alone does not verify additional requested filters', () => {
-	const doi = '10.1038/s41586-021-03819-2';
 	for (const [tag, params, result] of [
 		[
 			'finance.calendar',
@@ -1155,6 +1154,95 @@ test('record identity alone does not verify additional requested filters', () =>
 			{ ...result, publicationYear: 1900 },
 		]).status,
 		'mismatch',
+	);
+	// Single-year constraints enforce both lower and upper bounds, and kebab-case matches PascalCase.
+	assert.equal(
+		assessSearchResults(
+			{
+				tag: 'academic.dataset',
+				params: { client_id: 'cern.zenodo', resource_type: 'interactive-resource', year: '2024' },
+			},
+			[{ ...result, resourceTypeGeneral: 'InteractiveResource', publicationYear: 2024 }],
+		).status,
+		'verified',
+	);
+	assert.equal(
+		assessSearchResults(
+			{ tag: 'academic.dataset', params: { client_id: 'cern.zenodo', year: 2024 } },
+			[{ ...result, publicationYear: 2025 }],
+		).status,
+		'mismatch',
+	);
+});
+
+test('agriculture multi-year, esports case/platform region, and paper dx.doi.org/sort checks verify', () => {
+	assert.equal(
+		checkSearchResults(
+			{
+				tag: 'agriculture.stats',
+				params: { item: 'Wheat', area: 'World', element: 'Production', year: '2020, 2021' },
+			},
+			[
+				{
+					title: 'Wheat — World',
+					url: 'https://www.fao.org/faostat/en/#data/QCL?items=15&years=2021,2020',
+					content: 'Wheat | World 2021 Production: 783t 2020 Production: 775t',
+				},
+			],
+		),
+		true,
+	);
+	assert.equal(
+		assessSearchResults(
+			{ tag: 'agriculture.stats', params: { item: 'Wheat', year: '2020, 2021' } },
+			[{ title: 'Wheat', url: 'https://www.fao.org/faostat/en/#data/QCL', content: 'Wheat 2020' }],
+		).status,
+		'mismatch',
+	);
+	assert.equal(
+		checkSearchResults(
+			{
+				tag: 'gaming.esports',
+				params: { type: 'leaderboard', region: 'NA1', tier: 'gold', division: 'ii' },
+			},
+			[
+				{
+					title: 'GOLD',
+					url: 'https://op.gg/summoners/na/by-puuid/P',
+					content: '{"puuid":"P","leaguePoints":97,"rank":"II","wins":8}',
+				},
+			],
+		),
+		true,
+	);
+	assert.equal(
+		assessSearchResults(
+			{ tag: 'gaming.esports', params: { type: 'player', game_name: 'Faker#KR1', region: 'KR' } },
+			[
+				{
+					url: 'https://www.leagueofgraphs.com/match/kr/12345',
+					content: '{"matchId":"KR_12345","championName":"Azir"}',
+				},
+			],
+		).status,
+		'unverified',
+	);
+	assert.equal(
+		checkSearchResults(
+			{
+				tag: 'academic.paper',
+				params: { doi: 'https://dx.doi.org/10.1038/s41586-021-03819-2' },
+			},
+			[{ url: 'https://doi.org/10.1038/s41586-021-03819-2', title: 'AlphaFold' }],
+		),
+		true,
+	);
+	assert.equal(
+		checkSearchResults({ tag: 'academic.paper', params: { sort: 'CITED' } }, [
+			{ title: 'A', content: 'Citation count: 20' },
+			{ title: 'B', content: 'Citation count: 10' },
+		]),
+		true,
 	);
 });
 

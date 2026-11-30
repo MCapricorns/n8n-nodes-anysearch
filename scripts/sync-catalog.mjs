@@ -1,10 +1,9 @@
 // Rewrite nodes/AnySearch/catalog.json from the live directory, then align the node with it
 // (see AGENTS.md). Discovery is public and uses no search quota. Usage: npm run catalog:sync
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { catalogDefinitions, discoverCatalog } from '../test/e2e/catalog-checks.mjs';
 
 const file = new URL('../nodes/AnySearch/catalog.json', import.meta.url);
-const { reviewed } = JSON.parse(await readFile(file, 'utf8'));
 const { topologyVersion, domains } = await discoverCatalog();
 const live = catalogDefinitions(domains);
 // Alphabetical order keeps the file diffable while the directory keeps moving.

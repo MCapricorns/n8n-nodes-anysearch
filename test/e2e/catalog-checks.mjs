@@ -23,7 +23,7 @@ export function catalogDefinitions(domains) {
 }
 
 // Capability discovery is public and uses no search quota.
-export async function discover(path) {
+async function discover(path) {
 	const response = await fetch('https://api.anysearch.com' + path, {
 		signal: AbortSignal.timeout(30_000),
 	});

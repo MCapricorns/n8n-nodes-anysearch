@@ -21,11 +21,16 @@ const rules = new Map(
 		...technicalParameterRules,
 	}),
 );
-// Fields whose catalog description allows an empty value.
+// Fields whose catalog description or live endpoint allows an empty string.
 const emptyFields: Record<string, string[]> = {
+	// "If omitted, the query text is used as the location." Live accepts "".
+	'environment.aqi': ['location'],
 	// "return date, empty = one-way"
 	'travel.flight': ['return_date'],
+	// "Omit when unsure." Live rejects omitted departure (400) but accepts "" (200).
+	'travel.flight_status': ['departure'],
 };
+const selectorFields = ['type', 'op', 'operation', 'market', 'event_type'];
 
 // Only render public catalog field names from a recognized validation response.
 export function missingParameterMessage(message: unknown): string | undefined {
@@ -42,7 +47,6 @@ export function capabilityParameters(
 	node: INode,
 	tag: string,
 	input: IDataObject | undefined,
-	query: string,
 ): IDataObject | undefined {
 	if (!tag) {
 		if (input && Object.keys(input).length) {
@@ -79,9 +83,10 @@ export function capabilityParameters(
 
 	const capability = rules.get(tag);
 	// Selectors determine the rules for dependent values and are checked first.
-	const validationOrder = fields.type
-		? ['type', ...fieldNames.filter((name) => name !== 'type')]
-		: fieldNames;
+	const priority = selectorFields.filter((name) =>
+		Object.prototype.hasOwnProperty.call(fields, name),
+	);
+	const validationOrder = [...priority, ...fieldNames.filter((name) => !priority.includes(name))];
 	for (const field of validationOrder) {
 		const value = params[field];
 		if (value === undefined) continue;
@@ -99,7 +104,7 @@ export function capabilityParameters(
 			);
 		}
 	}
-	const error = capability?.check?.(params, query);
+	const error = capability?.check?.(params);
 	if (error) throw new NodeOperationError(node, `For ${tag}, ${error}`);
 	return Object.keys(params).length ? params : undefined;
 }

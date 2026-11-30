@@ -1,12 +1,22 @@
 import type { CapabilityRuleMap, FieldRule } from './parameterRules';
-import { booleanValue, choice, dateValue, format, providerDate } from './parameterRules';
+import {
+	booleanValue,
+	choice,
+	choiceInsensitive,
+	commaSeparated,
+	dateValue,
+	format,
+	integer,
+	providerDate,
+} from './parameterRules';
 
-const annualSalary: FieldRule = {
-	expected: 'a numeric annual salary in USD',
-	matches(value) {
-		if (typeof value === 'number') return Number.isFinite(value);
-		return typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value);
-	},
+const statsYearValue = dateValue('YYYY');
+const statsYearList = commaSeparated(statsYearValue);
+const statsYear: FieldRule = {
+	matches: (value, params) =>
+		(typeof value === 'number' && statsYearValue.matches(value, params)) ||
+		statsYearList.matches(value, params),
+	expected: 'a four-digit year or comma-separated years',
 };
 
 // 'One or more place names (max 3; extra names are ignored) or "lat,lng" coordinates. Separate
@@ -19,30 +29,31 @@ const aqiLocation: FieldRule = {
 		if (typeof value !== 'string' || [...value].length > 120 || /\p{Cc}/u.test(value)) {
 			return false;
 		}
-		// A comma separates names, but also latitude and longitude inside one pair.
-		const groups = value
+		const trimmed = value.trim();
+		if (trimmed === '') return false;
+		// Treat numeric-only inputs (including multi-coordinate lists joined by separators)
+		// as coordinate attempts. Live only accepts a single ASCII-comma "lat,lng" pair.
+		const groups = trimmed
 			.split(/;|；|、|\s*和\s*|\s+and\s+/i)
 			.map((part) => part.trim())
 			.filter(Boolean);
-		// The provider resolves names itself; extra names are ignored, not rejected.
-		if (groups.some((part) => !/^[\d\s,.+-]+$/.test(part))) return true;
-		if (groups.length === 0) return false;
+		const numericOnly =
+			/^[\d\s,，;；、.+-]+$/.test(trimmed) ||
+			(groups.length > 0 && groups.every((part) => /^[\d\s,，.+-]+$/.test(part)));
+		if (!numericOnly) return true;
 		const coordinate = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
-		return groups.every((part) => {
-			const [lat, lng, extra] = part.split(/\s*,\s*/);
-			return (
-				extra === undefined &&
-				lat !== undefined &&
-				lng !== undefined &&
-				coordinate.test(lat) &&
-				coordinate.test(lng) &&
-				Math.abs(Number(lat)) <= 90 &&
-				Math.abs(Number(lng)) <= 180
-			);
-		});
+		const parts = trimmed.split(/\s*,\s*/);
+		if (parts.length !== 2) return false;
+		const [lat, lng] = parts;
+		return (
+			coordinate.test(lat) &&
+			coordinate.test(lng) &&
+			Math.abs(Number(lat)) <= 90 &&
+			Math.abs(Number(lng)) <= 180
+		);
 	},
 	expected:
-		'place names or "lat,lng" coordinates, at most 120 characters without control characters',
+		'place names or a single "lat,lng" coordinate pair, at most 120 characters without control characters',
 };
 
 export const domainParameterRules: CapabilityRuleMap = {
@@ -63,7 +74,7 @@ export const domainParameterRules: CapabilityRuleMap = {
 				'other',
 			),
 			// "Year or comma-separated years."
-			year: format(/^\d{4}(?:,\d{4})*$/, 'a four-digit year or comma-separated years'),
+			year: statsYear,
 		},
 	},
 	'business.company': {
@@ -71,7 +82,7 @@ export const domainParameterRules: CapabilityRuleMap = {
 	},
 	'business.jobs': {
 		fields: {
-			salary_min: annualSalary,
+			salary_min: integer(0),
 			type: choice('GeneralJobs', 'RemoteJobs', 'USFederalJobs'),
 		},
 	},
@@ -106,7 +117,7 @@ export const domainParameterRules: CapabilityRuleMap = {
 	},
 	'environment.aqi': { fields: { location: aqiLocation } },
 	// "Enum values: asset, discover."
-	'resource.image': { fields: { type: choice('asset', 'discover') } },
+	'resource.image': { fields: { type: choiceInsensitive('asset', 'discover') } },
 	'health.drug': {
 		fields: { type: choice('name', 'ndc', 'upc') },
 	},

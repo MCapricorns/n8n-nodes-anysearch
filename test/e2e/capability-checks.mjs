@@ -163,7 +163,7 @@ const cases = [
 	invalid(
 		'Macro period unsupported',
 		'finance.macro',
-		{ market: 'US', type: 'cpi', period: '5y' },
+		{ market: 'US', type: 'cpi', period: '5w' },
 		'period',
 	),
 	invalid(
@@ -414,11 +414,84 @@ const cases = [
 	),
 	invalid('Store language unsupported', 'gaming.store', { language: 'fr' }, 'language'),
 	invalid('Store region malformed', 'gaming.store', { region: 'usa' }, 'region'),
-	rejected(
-		'Vulnerability identifiers differ',
-		'security.vuln',
-		{ type: 'cve', value: 'CVE-2021-44228' },
-		/same identifiers/,
+	invalid(
+		'Esports player game name missing',
+		'gaming.esports',
+		{ type: 'player', region: 'kr' },
+		'game_name',
+	),
+	invalid('Esports match ID missing', 'gaming.esports', { type: 'match_detail' }, 'match_id'),
+	invalid(
+		'US dividends implementation date type unsupported',
+		'finance.calendar',
+		{ market: 'US', type: 'dividends', date_type: 'implementation' },
+		'date_type',
+	),
+	invalid(
+		'US IPO subscription date type unsupported',
+		'finance.calendar',
+		{ market: 'US', type: 'ipos', date_type: 'subscription' },
+		'date_type',
+	),
+	invalid(
+		'Corporate action float date type requires unlock',
+		'finance.calendar',
+		{ market: 'CN', type: 'corporate_action', event_type: 'repurchase', date_type: 'float' },
+		'date_type',
+	),
+	invalid(
+		'US calendar date range exceeds 90 days',
+		'finance.calendar',
+		{ market: 'US', type: 'earnings', date_range: '2026-11-01..2027-01-30' },
+		'date_range',
+	),
+	invalid(
+		'ETF screen sort unsupported',
+		'finance.screen',
+		{ market: 'US', type: 'etf', sort: '-market_cap' },
+		'sort',
+	),
+	invalid(
+		'Job minimum salary negative',
+		'business.jobs',
+		{ type: 'GeneralJobs', salary_min: -50000 },
+		'salary_min',
+	),
+	invalid(
+		'Job minimum salary fractional',
+		'business.jobs',
+		{ type: 'GeneralJobs', salary_min: '80000.5' },
+		'salary_min',
+	),
+	invalid(
+		'Air quality multi-coordinate list unsupported',
+		'environment.aqi',
+		{ location: '38.9,-77.0;40.1,-73.9' },
+		'location',
+	),
+	invalid(
+		'Air quality full-width comma coordinate unsupported',
+		'environment.aqi',
+		{ location: '38.9，-77.0' },
+		'location',
+	),
+	invalid(
+		'Paper minimum citations negative',
+		'academic.paper',
+		{ min_citations: -1 },
+		'min_citations',
+	),
+	invalid(
+		'Citation lowercase ORCID checksum unsupported',
+		'academic.citation',
+		{ id: '0000-0002-1694-233x', op: 'author' },
+		'id',
+	),
+	invalid(
+		'Citation invalid operation prioritized over empty id',
+		'academic.citation',
+		{ op: 'related', id: '' },
+		'op',
 	),
 ];
 

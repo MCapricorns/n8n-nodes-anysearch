@@ -1,9 +1,11 @@
 import type { IDataObject } from 'n8n-workflow';
 import type { CapabilityRuleMap, FieldRule } from './parameterRules';
 import {
+	anyCaseCurrency,
 	choice,
+	choiceInsensitive,
+	commaSeparated,
 	countryCode,
-	currency,
 	dateRange,
 	dateValue,
 	dayRange,
@@ -12,7 +14,6 @@ import {
 	lookback,
 	numberRange,
 	quarter,
-	tightList,
 } from './parameterRules';
 
 // Apply a rule only when a selector parameter has one of the listed values.
@@ -77,20 +78,80 @@ const measure: FieldRule = {
 	expected: 'level, or for CN also yoy, mom, cumulative or period',
 };
 
+function utcDayNumber(isoDate: string): number {
+	const [year, month, day] = isoDate.split('-').map(Number);
+	return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+const baseCalendarDateRange = dateRange();
+// "US calendar paths allow up to 90 inclusive days; split longer requests."
+const calendarDateRange: FieldRule = {
+	matches(value, params) {
+		if (!baseCalendarDateRange.matches(value, params) || typeof value !== 'string') return false;
+		if (params.market !== 'US') return true;
+		const [start, end] = value.split('..');
+		if (!start || !end) return true;
+		const inclusiveDays = utcDayNumber(end) - utcDayNumber(start) + 1;
+		return inclusiveDays >= 1 && inclusiveDays <= 90;
+	},
+	expected: 'YYYY-MM-DD..YYYY-MM-DD, start.., or ..end, up to 90 inclusive days for US',
+};
+
+// "CN earnings: announcement/pre/actual; dividends: announcement/implementation/record/ex/payment;
+// IPOs: subscription/listing. US dividends: announcement/record/ex/payment; IPOs: listing.
+// CN actions: announcement; unlock also float."
+const calendarDateType: FieldRule = {
+	matches(value, params) {
+		if (typeof value !== 'string') return false;
+		switch (params.type) {
+			case 'earnings':
+				return ['announcement', 'pre', 'actual'].includes(value);
+			case 'dividends':
+				return (
+					params.market === 'US'
+						? ['announcement', 'record', 'ex', 'payment']
+						: ['announcement', 'implementation', 'record', 'ex', 'payment']
+				).includes(value);
+			case 'ipos':
+				return (params.market === 'US' ? ['listing'] : ['subscription', 'listing']).includes(value);
+			case 'corporate_action':
+				return (
+					params.event_type === undefined || params.event_type === 'unlock'
+						? ['announcement', 'float']
+						: ['announcement']
+				).includes(value);
+			default:
+				return value.trim() !== '';
+		}
+	},
+	expected:
+		'announcement, pre, or actual (earnings); announcement, record, ex, payment, or non-US implementation (dividends); listing, or non-US subscription (ipos); announcement, or float for unlock (corporate_action)',
+};
+
+const cnMarketWideOperations = ['trading_activity', 'margin', 'moneyflow'];
+
 const playerTypes = ['player', 'ranked', 'mastery', 'live_game'];
 const regions = [
 	'kr',
 	'na',
+	'na1',
 	'euw',
+	'euw1',
 	'eune',
+	'eun1',
 	'jp',
+	'jp1',
 	'br',
+	'br1',
 	'la1',
 	'la2',
 	'oc',
+	'oc1',
 	'tr',
+	'tr1',
 	'ru',
 	'sg',
+	'sg2',
 	'sea',
 ];
 // "Leaderboard only: CHALLENGER | GRANDMASTER | MASTER | DIAMOND | EMERALD | PLATINUM | GOLD
@@ -116,14 +177,23 @@ function hasText(value: unknown): value is string {
 }
 
 function validateEsports(params: IDataObject): string | undefined {
-	const { type, region, tier, division } = params;
+	const { type, region, game_name, match_id, tier, division } = params;
 	if (typeof type !== 'string') return undefined;
 	// "Required for player/ranked/mastery/live_game/leaderboard"
 	if ((playerTypes.includes(type) || type === 'leaderboard') && !hasText(region)) {
 		return `Provide region for gaming.esports type ${type}.`;
 	}
+	// Live returns HTTP 400 when game_name is omitted for player/ranked/mastery/live_game.
+	if (playerTypes.includes(type) && !hasText(game_name)) {
+		return `Provide game_name for gaming.esports type ${type}.`;
+	}
+	// Live returns HTTP 400 when match_id is omitted for match_detail.
+	if (type === 'match_detail' && !hasText(match_id)) {
+		return 'Provide match_id for gaming.esports type match_detail.';
+	}
 	// "division: Only with DIAMOND-IRON tier" and "tier: Leaderboard only"
-	const divided = type === 'leaderboard' && typeof tier === 'string' && dividedTiers.includes(tier);
+	const divided =
+		type === 'leaderboard' && typeof tier === 'string' && dividedTiers.includes(tier.toUpperCase());
 	if (division !== undefined && !divided) {
 		return 'Use division only with a leaderboard tier from DIAMOND to IRON.';
 	}
@@ -133,14 +203,9 @@ function validateEsports(params: IDataObject): string | undefined {
 export const marketParameterRules: CapabilityRuleMap = {
 	'finance.calendar': {
 		fields: {
-			currency: scoped('type', currency, 'economic'),
-			date_range: dateRange(),
-			date_type: bySelector('type', [
-				[['earnings'], choice('announcement', 'pre', 'actual')],
-				[['dividends'], choice('announcement', 'implementation', 'record', 'ex', 'payment')],
-				[['ipos'], choice('subscription', 'listing')],
-				[['corporate_action'], choice('announcement', 'float')],
-			]),
+			currency: scoped('type', anyCaseCurrency, 'economic'),
+			date_range: calendarDateRange,
+			date_type: calendarDateType,
 			event_type: scoped(
 				'type',
 				choice('repurchase', 'holder_trade', 'pledge', 'unlock'),
@@ -193,7 +258,11 @@ export const marketParameterRules: CapabilityRuleMap = {
 			]),
 			date_range: dateRange(),
 			market: choice('CN', 'HK', 'US'),
-			metric_ids: scoped('type', tightList(format(/^\w+$/, 'an ID such as pe_ttm')), 'metrics'),
+			metric_ids: scoped(
+				'type',
+				commaSeparated(format(/^\w+$/, 'an ID such as pe_ttm')),
+				'metrics',
+			),
 			report_basis: bySelector('type', [
 				[['overview', 'estimates', 'balance'], choice('annual', 'single_quarter')],
 				[['income', 'cashflow'], choice('single_quarter', 'cumulative', 'annual', 'ttm')],
@@ -223,7 +292,8 @@ export const marketParameterRules: CapabilityRuleMap = {
 			date_range: dateRange(),
 			market: choice('CN', 'US'),
 			measure,
-			period: choice('7d', '14d', '30d', '45d', '90d', '180d', '365d'),
+			// Sub-domain description and live endpoint accept lookback values such as 1y, 2y, 5y, 730d.
+			period: lookback,
 			tenor: bySelector('type', [
 				[['shibor'], choice('overnight', 'on', '1w', '2w', '1m', '3m', '6m', '9m', '1y')],
 				[['lpr'], choice('1y', '5y')],
@@ -336,11 +406,17 @@ export const marketParameterRules: CapabilityRuleMap = {
 				convertible_bond: ['CN'],
 			}),
 			// "Required for security-level quote operations.
-			// US sector snapshots and commodity-wide snapshots omit it."
+			// US sector snapshots, commodity-wide snapshots, and CN market-wide
+			// trading_activity/margin/moneyflow snapshots omit it."
 			(params) =>
 				params.symbol === undefined &&
 				params.type !== 'commodity' &&
-				!(params.operation === 'group_performance' && params.market === 'US')
+				!(params.operation === 'group_performance' && params.market === 'US') &&
+				!(
+					params.market === 'CN' &&
+					typeof params.operation === 'string' &&
+					cnMarketWideOperations.includes(params.operation)
+				)
 					? 'Provide symbol for security-level quote operations.'
 					: undefined,
 		),
@@ -392,24 +468,29 @@ export const marketParameterRules: CapabilityRuleMap = {
 		check: checks(
 			typeMarkets({ index_weight: ['CN'] }),
 			requiredWhen('symbol', 'type', 'index_weight'),
+			// "Stock sort: market_cap, pe_ttm, dividend_yield or roe..." Live returns 400 on non-stock sort.
+			(params) =>
+				params.sort !== undefined && params.type !== 'stock'
+					? 'Use sort only when type is stock.'
+					: undefined,
 		),
 	},
 	'gaming.esports': {
 		fields: {
 			// "Mastery only: result count, default max_results"
 			count: scoped('type', integer(1), 'mastery'),
-			division: scoped('type', choice('I', 'II', 'III', 'IV'), 'leaderboard'),
+			division: scoped('type', choiceInsensitive('I', 'II', 'III', 'IV'), 'leaderboard'),
 			game_name: scoped('type', riotId, ...playerTypes),
 			match_id: scoped('type', matchId, 'match_detail'),
 			queue: scoped('type', choice('RANKED_SOLO_5x5', 'RANKED_FLEX_SR'), 'leaderboard'),
 			region: scoped(
 				'type',
-				choice(...regions),
+				choiceInsensitive(...regions),
 				...playerTypes,
 				'leaderboard',
 				'champion_rotation',
 			),
-			tier: scoped('type', choice(...apexTiers, ...dividedTiers), 'leaderboard'),
+			tier: scoped('type', choiceInsensitive(...apexTiers, ...dividedTiers), 'leaderboard'),
 			type: choice(
 				...playerTypes,
 				'match_detail',
@@ -424,7 +505,7 @@ export const marketParameterRules: CapabilityRuleMap = {
 	// "Optional result language: en | zh | ja | ko." and
 	// "Optional 2-letter Steam country code for pricing, e.g. us, cn, jp."
 	'gaming.store': {
-		fields: { language: choice('en', 'zh', 'ja', 'ko'), region: countryCode },
+		fields: { language: choiceInsensitive('en', 'zh', 'ja', 'ko'), region: countryCode },
 	},
 	'social_media.social_media': {
 		fields: {
