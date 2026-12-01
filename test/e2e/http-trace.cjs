@@ -2,8 +2,6 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { searchOutputDigest } = require('./search-output-digest.cjs');
-const redditOrigin = 'https://www.reddit.com';
 const maxBodyBytes = 4 * 1024 * 1024;
 
 function shortText(value, length) {
@@ -118,21 +116,6 @@ for (const protocol of ['http', 'https']) {
 							typeof body.data?.content === 'string'
 								? Array.from(body.data.content).length
 								: undefined;
-						if (
-							record.status === 200 &&
-							body.code === 0 &&
-							record.path === '/v1/search' &&
-							Array.isArray(body.data?.results)
-						) {
-							// The node repairs a duplicated Reddit origin when returning results.
-							const results = body.data.results.map((row) =>
-								typeof row?.url === 'string' &&
-								row.url.startsWith(redditOrigin + redditOrigin + '/')
-									? { ...row, url: row.url.slice(redditOrigin.length) }
-									: row,
-							);
-							record.searchOutputDigest = searchOutputDigest(results, body.data.metadata);
-						}
 						if (body.code === 0)
 							record.responseDigest = crypto
 								.createHash('sha256')

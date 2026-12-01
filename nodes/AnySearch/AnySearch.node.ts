@@ -12,24 +12,30 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { readAnySearchApiKey } from '../../credentials/AnySearchApi.credentials';
-import { capabilityParameters, missingParameterMessage } from './capabilityParameters';
 
 const API_BASE_URL = 'https://api.anysearch.com';
 const CREDENTIAL_NAME = 'anySearchApi';
 const REQUEST_TIMEOUT = 60_000;
 const EXTRACT_BODY_LIMIT = 16 * 1024;
-const REDDIT_ORIGIN = 'https://www.reddit.com';
 const CAPABILITY_TAG_PATTERN = /^[^.\s]+\.[^.\s]+$/;
 
 const sanitizedErrors = new WeakSet<Error>();
 const publicErrorMessages = new Set([
 	'At least one domain parameter is required.',
 	'Capabilities temporarily unavailable.',
+	'Content-Type must be application/json.',
 	'Format must be one of: json, markdown.',
 	'Invalid API key.',
+	'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
 	'Query is required.',
 	'Search is temporarily unavailable. Retry, or retry as a general search.',
 	'URL is invalid.',
+]);
+const VALIDATION_ERROR_CODES = new Set([
+	'MISSING_REQUIRED_PARAMS',
+	'PARAM_INVALID',
+	'INVALID_PARAMS',
+	'INVALID_REQUEST',
 ]);
 
 interface AnySearchEnvelope {
@@ -106,33 +112,70 @@ function apiError(
 	return error;
 }
 
+function missingParameterMessage(message: unknown): string | undefined {
+	if (typeof message !== 'string' || message.length > 512) return undefined;
+	const match =
+		/^Missing required params for tag '([a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*)': ([a-z][a-z0-9_-]*(?:, [a-z][a-z0-9_-]*)*)\.$/i.exec(
+			message,
+		);
+	if (!match) return undefined;
+	const [, tag, fields] = match;
+	if (/\bas_sk_/i.test(tag) || fields.split(', ').some((field) => /^as_sk_/i.test(field))) {
+		return undefined;
+	}
+	return message;
+}
+
+function isSafeValidationMessage(value: unknown): value is string {
+	if (typeof value !== 'string') return false;
+	const trimmed = value.trim();
+	if (trimmed === '' || trimmed.length > 300 || /[\r\n\p{Cc}]/u.test(trimmed)) return false;
+	if (
+		/(?:api[_\s-]?key|password|authorization|secret|access[_\s-]?token|auth[_\s-]?token)\b|bearer\s+\S+|as_sk_[a-z\d_-]+/i.test(
+			trimmed,
+		)
+	) {
+		return false;
+	}
+	return true;
+}
+
 function httpMessage(status: number, body?: IDataObject): string {
+	const upstreamMessage =
+		typeof body?.message === 'string' && body.message.trim() !== ''
+			? body.message
+			: typeof body?.error_message === 'string' && body.error_message.trim() !== ''
+				? body.error_message
+				: undefined;
 	if (status === 403 && body?.error_code === 'access_temporarily_restricted') {
 		return 'AnySearch access is temporarily restricted. Retry after the restriction expires.';
 	}
-	if (
-		status !== 402 &&
-		typeof body?.message === 'string' &&
-		publicErrorMessages.has(body.message)
-	) {
-		return body.message;
+	if (status !== 402 && upstreamMessage !== undefined && publicErrorMessages.has(upstreamMessage)) {
+		return upstreamMessage;
 	}
 	if (status === 400) {
-		const message = missingParameterMessage(body?.message);
+		const message = missingParameterMessage(upstreamMessage);
 		if (message) return message;
 		if (body?.error_code === 'INVALID_TAG') return 'Invalid capability tag.';
-		if (typeof body?.message === 'string') {
+		if (upstreamMessage !== undefined) {
 			// The service may include input values in these messages.
-			if (/^Invalid zone: .*\. Valid values: cn, intl\.$/s.test(body.message)) {
+			if (/^Invalid zone: .*\. Valid values: cn, intl\.$/s.test(upstreamMessage)) {
 				return 'Invalid zone. Valid values: cn, intl.';
 			}
-			if (body.message.startsWith('Invalid request body:')) {
+			if (upstreamMessage.startsWith('Invalid request body:')) {
 				const field =
 					/into Go struct field SearchRequest\.(query|max_results|tag|zone|language|format|params) of type /.exec(
-						body.message,
+						upstreamMessage,
 					)?.[1];
 				return field ? `Invalid request body field: ${field}.` : 'Invalid request body.';
 			}
+		}
+		if (
+			typeof body?.error_code === 'string' &&
+			VALIDATION_ERROR_CODES.has(body.error_code) &&
+			isSafeValidationMessage(upstreamMessage)
+		) {
+			return upstreamMessage.trim();
 		}
 	}
 	const messages: Record<number, string> = {
@@ -140,10 +183,16 @@ function httpMessage(status: number, body?: IDataObject): string {
 		401: 'AnySearch authentication was rejected. Check the selected API key.',
 		402: 'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
 		403: 'AnySearch access was denied. Check the account status and API key permissions.',
+		404: 'AnySearch endpoint or resource was not found.',
+		408: 'AnySearch request timed out. Retry later.',
+		413: 'AnySearch rejected the request because the payload is too large.',
 		415: 'AnySearch requires a JSON request body.',
 		422: 'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
 		429: 'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
+		500: 'AnySearch encountered an internal server error. Retry later.',
 		502: 'AnySearch is temporarily unavailable. Retry later.',
+		503: 'AnySearch is temporarily unavailable. Retry later.',
+		504: 'AnySearch gateway timed out. Retry later.',
 	};
 	return messages[status] ?? `AnySearch returned HTTP ${status}.`;
 }
@@ -374,8 +423,15 @@ function searchBody(node: INode, input: IDataObject | undefined): IDataObject {
 	) {
 		throw new NodeOperationError(node, 'Tag Parameters must be a JSON object');
 	}
-	const tagParams = capabilityParameters(node, String(body.tag ?? ''), params);
-	if (tagParams !== undefined) body.params = tagParams;
+	if (params && Object.keys(params).length > 0) {
+		if (body.tag === undefined) {
+			throw new NodeOperationError(
+				node,
+				'Choose a Capability Tag before providing Tag Parameters.',
+			);
+		}
+		body.params = params;
+	}
 	return body;
 }
 
@@ -446,12 +502,7 @@ async function search(
 	}
 	return {
 		request_id: envelope.request_id,
-		results: results.map((result) => {
-			const url = result.url as string;
-			return url.startsWith(REDDIT_ORIGIN + REDDIT_ORIGIN + '/')
-				? { ...result, url: url.slice(REDDIT_ORIGIN.length) }
-				: result;
-		}),
+		results,
 		metadata: metadata ?? {},
 	};
 }
@@ -940,7 +991,7 @@ export class AnySearch implements INodeType {
 						default: '{}',
 						placeholder: '{"lang": "go"}',
 						description:
-							'JSON object with parameters defined by Capability → Get Sub-Domains for the selected tag (e.g. {"market": "US", "type": "stock", "symbol": "AAPL"} for finance.quote). For travel.flight_status, pass departure: "" when the departure airport is unknown.',
+							'JSON object with parameters defined by Capability → Get Sub-Domains for the selected tag. Follow the returned required flags and parameter descriptions; values are sent to AnySearch as entered.',
 					},
 					{
 						displayName: 'Zone',

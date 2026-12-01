@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.3.0 (2026-12-01)
+
+### Pure API pass-through for vertical capabilities
+
+- Remove the bundled static capability catalog (`nodes/AnySearch/catalog.json`) and all hardcoded vertical parameter validators (`capabilityParameters.ts`, `parameterRules.ts`, `domainParameterRules.ts`, `marketParameterRules.ts`, `researchParameterRules.ts`, `technicalParameterRules.ts`). Vertical domains, tags, and parameter definitions are now consumed purely via AnySearch's live discovery APIs (`GET /v1/domains` and `GET /v1/sub-domains`).
+- Forward `tag` and `params` verbatim to `POST /v1/search` in both Search and Batch Search without hardcoded defaults, silent empty-string injection, or local blocking of newly added tags, fields, or parameter values (while preserving intentional empty strings such as `""` and enforcing top-level REST protocol validation).
+- Remove the hardcoded Reddit origin URL patch in `AnySearch.node.ts`, the `travel.flight_status` hint from the `Tag Parameters` field description, static vertical catalog tables from `README.md`, and obsolete catalog-sync scripts/tests.
+
+### Complete HTTP error handling
+
+- Surface AnySearch HTTP `400` parameter validation errors dynamically without relying on a bundled catalog:
+  - Render `MISSING_REQUIRED_PARAMS` (`Missing required params for tag '<tag>': <fields>.`) for any valid tag and field list while rejecting credential-like tokens.
+  - Surface safe single-line server validation messages for `INVALID_REQUEST`, `PARAM_INVALID`, `INVALID_PARAMS`, and `MISSING_REQUIRED_PARAMS` (reading `message` with fallback to `error_message`), including `"Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters."`.
+  - Continue sanitizing reflected input on `INVALID_TAG`, `Invalid zone`, and `Invalid request body` responses.
+- Add clear status messages and allowlisted public messages across all documented and standard HTTP error codes (`400`, `401`, `402`, `403`, `404`, `408`, `413`, `415`, `422`, `429`, `500`, `502`, `503`, `504`), including `Content-Type must be application/json.` (`415`), `Capabilities temporarily unavailable.` (`502`), and `Search is temporarily unavailable. Retry, or retry as a general search.` (`503`).
+- Preserve `request_id`, `http_status`, business `code`, and `error_code` on all non-402 errors while strictly redacting HTTP `402` responses to `http_status` and `request_id` only.
+
+### Verification
+
+- Offline checks: Prettier, `npm run build` (clean `dist/nodes/AnySearch/` with no bundled catalog or rule files), `npm test` (82/82 passing), and `npm run lint` (0 errors).
+- Real n8n 2.49.8 on Node.js 26.12.1 (zero node-side errors, zero secret leaks):
+  - Fault suite (`--faults`, no account/quota): 32/32 passed, covering HTTP `400`, `401`, `402`, `403`, `404`, `408`, `413`, `415`, `422`, `429`, `500`, `502`, `503`, `504`, `302`, structured `400` (`MISSING_REQUIRED_PARAMS`, `INVALID_REQUEST`, `INVALID_TAG`), `403` (`access_temporarily_restricted`), `503` (`SERVICE_UNAVAILABLE`), business errors, malformed payloads, timeouts, unreadable credentials, Batch error routing, stop-on-failure, and removed Feedback handling.
+  - Authenticated live suite (`npm run test:e2e`): 30/30 workflow and wire assertions plus 32/32 embedded fault checks passed (29 live REST requests), verifying dynamic `GET /v1/domains` and `GET /v1/sub-domains` discovery across all 17 live domains, verbatim pass-through of `tag` and `params` (including `departure: ""`), accurate server-side HTTP `400` reporting (`MISSING_REQUIRED_PARAMS`, `INVALID_REQUEST`, `INVALID_TAG`) in both Search and Batch Search, Extract formats/truncation/422, AI Agent tool execution, and item pairing.
+
 ## 1.2.2 (2026-11-30)
 
 ### Capability catalog

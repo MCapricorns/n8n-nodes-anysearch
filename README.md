@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.md)
 [![CI](https://github.com/MCapricorns/n8n-nodes-anysearch/actions/workflows/ci.yml/badge.svg)](https://github.com/MCapricorns/n8n-nodes-anysearch/actions/workflows/ci.yml)
 
-[AnySearch](https://www.anysearch.com) community node for [n8n](https://n8n.io) — unified web search, vertical capability search across 17 domains, parallel batch search, capability discovery, and clean web content extraction. Also usable as a tool in n8n AI Agent workflows.
+[AnySearch](https://www.anysearch.com) community node for [n8n](https://n8n.io) — unified web search, dynamic vertical capability search, parallel batch search, live capability discovery, and clean web content extraction. Also usable as a tool in n8n AI Agent workflows.
 
 ## Installation
 
@@ -44,7 +44,7 @@ Invalid, expired, or disabled API keys are rejected by AnySearch (no silent fall
 | **Search → Batch Search**         | 1–5 parallel `POST /v1/search` calls | One result or error per query in input order, preserving `query_index` and item pairing.                         |
 | **Extract → Extract Content**     | `POST /v1/extract`                   | Submitted `url`, extracted `title`, cleaned `content`, and `request_id`.                                         |
 | **Capability → List All Domains** | `GET /v1/domains`                    | One item per capability domain with its sub-domain count.                                                        |
-| **Capability → Get Sub-Domains**  | `GET /v1/sub-domains?domain=...`     | One item per selected domain with tags and live parameter definitions.                                           |
+| **Capability → Get Sub-Domains**  | `GET /v1/sub-domains?domain=...`     | One item per selected domain with live tags, `required` flags, and parameter descriptions.                       |
 
 ## Search
 
@@ -86,62 +86,18 @@ Submit a public absolute `http://` or `https://` URL to extract its title and cl
 - **Limits**: Request body up to **16 KiB** (UTF-8); returned `content` up to **50,000 Unicode characters**; 30-second server processing budget.
 - **Pre-flight validation**: Rejects malformed URLs, embedded credentials, non-public/local literal IP addresses, and oversized payloads before sending any HTTP request.
 
-## Capability Catalog
+## Vertical Capability Discovery
 
-Vertical searches validate `tag` and `params` locally against the bundled AnySearch capability catalog (topology version `32`: **17 domains**, **40 tags**, **206 parameters**, **26 required**):
+Vertical domains, capability tags, and tag parameters are discovered dynamically from AnySearch at runtime — no vertical catalog or per-tag rules are hardcoded in the node:
 
-- Unknown tags, unsupported fields, missing required fields, malformed values, and unmet parameter conditions are rejected locally before sending any request.
-- Validated parameters are sent exactly as entered — no silent defaults or value rewriting.
-- Use **Capability → Get Sub-Domains** (`GET /v1/sub-domains`) anytime to inspect live capability tags, required flags, and parameter descriptions without consuming search quota.
-
-### Domains & Tags
-
-| Domain         | Capability Tags                                               |
-| -------------- | ------------------------------------------------------------- |
-| `academic`     | `citation`, `dataset`, `paper`, `person`                      |
-| `agriculture`  | `stats`                                                       |
-| `business`     | `company`, `jobs`, `people`, `trade`                          |
-| `code`         | `doc`, `snippet`                                              |
-| `energy`       | `electricity`, `production`                                   |
-| `environment`  | `aqi`                                                         |
-| `film`         | `torrent`                                                     |
-| `finance`      | `calendar`, `fundamental`, `macro`, `news`, `quote`, `screen` |
-| `gaming`       | `esports`, `store`                                            |
-| `general`      | `general`                                                     |
-| `health`       | `drug`, `stats`, `trial`                                      |
-| `ip`           | `global`                                                      |
-| `legal`        | `enforcement`, `judicial`, `legislation`                      |
-| `resource`     | `image`, `video`                                              |
-| `security`     | `asset`, `malware`, `threat_intel`, `vuln`                    |
-| `social_media` | `social_media`                                                |
-| `travel`       | `flight`, `flight_status`                                     |
-
-### Required Tag Parameters
-
-Tags not listed below have no required fields (check descriptions via **Get Sub-Domains** for conditional requirements).
-
-| Capability Tag          | Required Parameters            |
-| ----------------------- | ------------------------------ |
-| `agriculture.stats`     | `item`                         |
-| `code.doc`              | `library`                      |
-| `finance.calendar`      | `type`                         |
-| `finance.fundamental`   | `market`, `symbol`, `type`     |
-| `finance.macro`         | `market`, `type`               |
-| `finance.news`          | `type`                         |
-| `finance.quote`         | `market`, `type`               |
-| `finance.screen`        | `market`, `type`               |
-| `gaming.esports`        | `type`                         |
-| `health.drug`           | `type`                         |
-| `resource.image`        | `type`                         |
-| `security.asset`        | `target`                       |
-| `security.malware`      | `ioc`                          |
-| `security.threat_intel` | `target`                       |
-| `security.vuln`         | `type`, `value`                |
-| `travel.flight`         | `arrival`, `date`, `departure` |
-| `travel.flight_status`  | `departure`, `flight_number`   |
+- Use **Capability → List All Domains** (`GET /v1/domains`) and **Capability → Get Sub-Domains** (`GET /v1/sub-domains`) to inspect the current capability tags, `required` flags, and parameter descriptions without consuming search quota.
+- **Verbatim pass-through**: `tag` and `params` (including intentional empty strings `""` where required by an endpoint) are forwarded to `POST /v1/search` exactly as entered — no silent defaults, no value rewriting, and no local blocking of newly added vertical capabilities or parameters.
+- **Server-side validation**: Vertical parameter requirements and conditional rules are validated by AnySearch. Missing required fields and parameter validation errors returned with HTTP `400` are surfaced clearly alongside `request_id`, `http_status`, `code`, and `error_code`.
 
 ## Error Handling
 
+- Handles all documented and standard HTTP error responses (`400`, `401`, `402`, `403`, `404`, `408`, `413`, `415`, `422`, `429`, `500`, `502`, `503`, `504`, and unexpected statuses) as well as non-zero business codes and malformed envelopes.
+- Surfacing of HTTP `400` missing-parameter and validation messages works dynamically for any vertical tag while sanitizing reflected user input and filtering sensitive values.
 - API and validation errors preserve `request_id`, `http_status`, `code`, and `error_code` in error details.
 - **HTTP 402** responses redact sensitive payloads and retain only `http_status` and `request_id`.
 - Supports n8n **Continue (using error output)** and **Continue** modes with full item pairing.

@@ -8,14 +8,11 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addCapabilityChecks, checkCapabilityRequests } from './e2e/capability-checks.mjs';
-import { catalogCoverage } from './e2e/catalog-checks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const localRequire = createRequire(path.join(root, 'package.json'));
 const { AnySearch } = localRequire('./dist/nodes/AnySearch/AnySearch.node.js');
 const { AnySearchApi } = localRequire('./dist/credentials/AnySearchApi.credentials.js');
-const { missingParameterMessage } = localRequire('./dist/nodes/AnySearch/capabilityParameters.js');
 const { NodeHelpers } = localRequire('n8n-workflow');
 
 const node = {
@@ -114,54 +111,6 @@ async function runCase(configured) {
 	}
 }
 
-test('specialized acceptance binds HTTP IDs to the originating single node and batch position', async () => {
-	const plan = [];
-	addCapabilityChecks((name, parameters) => plan.push({ name, parameters }), null);
-	const requests = [];
-	const nodes = [];
-	for (const { name, parameters } of plan) {
-		const run = await runCase({
-			parameters,
-			continueOnFail: true,
-			response({ body, method, url }) {
-				const request_id = 'specialized-' + requests.length;
-				requests.push({
-					body,
-					method,
-					path: new URL(url).pathname,
-					request_id,
-					status: 200,
-					code: 0,
-				});
-				return { ...success, request_id };
-			},
-		});
-		nodes.push({
-			name,
-			results: run.output[0].map(({ json }) => ({
-				request_id: json.request_id ?? json.details?.request_id,
-				query_index: json.query_index ?? json.details?.query_index,
-				error: json.error,
-				http_status: json.details?.http_status,
-			})),
-		});
-	}
-	checkCapabilityRequests(requests, nodes);
-	assert.throws(
-		() =>
-			checkCapabilityRequests([...requests, { body: { query: 'Flight number missing' } }], nodes),
-		/Invalid parameters reached the HTTP API/,
-	);
-	const first = nodes[0].results[0];
-	const second = nodes[1].results[0];
-	[first.request_id, second.request_id] = [second.request_id, first.request_id];
-	assert.throws(() => checkCapabilityRequests(requests, nodes), /AAPL: Request ID differs/);
-	[first.request_id, second.request_id] = [second.request_id, first.request_id];
-	const batch = nodes.find(({ name }) => name === 'Capability batch 1').results;
-	[batch[0].request_id, batch[1].request_id] = [batch[1].request_id, batch[0].request_id];
-	assert.throws(() => checkCapabilityRequests(requests, nodes), /Hide on Bush: Request ID differs/);
-});
-
 test('search maps query and max_results and returns one item per result', async () => {
 	const r = await runCase({});
 	assert.equal(r.outcome, 'returned');
@@ -212,7 +161,6 @@ test('Search and Batch Search reject invalid REST request parameters locally', a
 		[{ query: 42 }, /query/i],
 		...[0, 11, 1.5, '2', null].map((max_results) => [{ query, max_results }, /max.results/i]),
 		[{ query, tag: 'finance' }, /tag/i],
-		[{ query, tag: 'finance.unknown' }, /tag/i],
 		...['eu', ' intl ', ' '].map((zone) => [{ query, zone }, /zone/i]),
 		[{ query, language: 42 }, /language/i],
 		...['html', ' json ', ' '].map((format) => [{ query, format }, /format/i]),
@@ -964,403 +912,123 @@ for (const continueOnFail of [false, true]) {
 	);
 }
 
-test('both search operations apply the shared catalog validation and send parameters unchanged', async () => {
-	const dnsNameAtLimit = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.');
-	const flight = { departure: 'PEK', arrival: 'SFO', date: '2027-01-15' };
+test('both search operations pass vertical tags and parameters through verbatim without hardcoded catalog rules', async () => {
 	const examples = [
-		// Accepted: the request carries the parameters exactly as submitted.
-		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK' }, {}],
-		['travel.flight_status', { flight_number: 'CA981', departure: '' }, {}],
-		['travel.flight_status', { flight_number: 'CA981', departure: 'PEK', date: '20261126' }, {}],
-		['finance.fundamental', { market: 'US', type: 'overview', symbol: 'AAPL' }, {}],
-		[
-			'finance.fundamental',
-			{ market: 'CN', type: 'income', symbol: '600519.SH', report_period: '2026Q3' },
-			{},
-		],
-		[
-			'finance.fundamental',
-			{ market: 'US', type: 'metrics', symbol: 'AAPL', metric_ids: 'pe_ttm, pb, roe' },
-			{},
-		],
-		['finance.calendar', { type: 'earnings', symbol: 'AAPL' }, {}],
-		['finance.calendar', { market: 'US', type: 'earnings', symbol: 'AAPL', period: '90d' }, {}],
-		['finance.calendar', { market: 'US', type: 'economic', currency: 'usd' }, {}],
-		['finance.quote', { market: 'US', type: 'stock', symbol: 'AAPL' }, {}],
-		['finance.quote', { market: 'US', type: 'index', symbol: '^GSPC' }, {}],
-		['finance.quote', { market: 'GLOBAL', type: 'forex', symbol: 'EURUSD' }, {}],
-		['finance.quote', { market: 'US', type: 'stock', operation: 'group_performance' }, {}],
-		['finance.quote', { market: 'CN', type: 'stock', operation: 'trading_activity' }, {}],
-		['finance.quote', { market: 'CN', type: 'stock', operation: 'margin' }, {}],
-		['finance.quote', { market: 'CN', type: 'stock', operation: 'moneyflow' }, {}],
-		['finance.quote', { market: 'GLOBAL', type: 'commodity' }, {}],
-		['finance.news', { market: 'CN', type: 'long_form', news_src: 'caixin' }, {}],
-		['finance.macro', { market: 'US', type: 'cpi', period: '5y' }, {}],
-		['gaming.esports', { type: 'match_detail', match_id: 'EUW1_6723541890' }, {}],
-		['gaming.esports', { type: 'champion', region: 'unused', queue: 'unused', tier: 'unused' }, {}],
-		['gaming.esports', { type: 'leaderboard', region: 'unused' }, /\bregion\b/],
-		['gaming.esports', { type: 'player', region: 'kr', game_name: 'Hide on Bush#KR1' }, {}],
-		['gaming.esports', { type: 'player', region: 'kr' }, /\bgame_name\b/],
-		['gaming.esports', { type: 'match_detail' }, /\bmatch_id\b/],
-		[
-			'gaming.esports',
-			{
-				type: 'mastery',
-				game_name: 'Hide on Bush#KR1',
-				region: 'na1',
-				champion: 'Yasuo',
-				count: 3,
-			},
-			{},
-		],
-		['gaming.store', { language: 'EN', region: 'cn' }, {}],
-		['resource.image', { type: 'ASSET' }, {}],
-		['resource.image', { type: 'search' }, /\btype\b/],
-		['environment.aqi', { location: '' }, {}],
-		['environment.aqi', { location: '北京、上海和广州' }, {}],
-		['environment.aqi', { location: '38.9,' }, /\blocation\b/],
-		['environment.aqi', { location: '38.9,-77.0;40.1,-73.9' }, /\blocation\b/],
-		['environment.aqi', { location: 'Beijing,'.repeat(16) }, /\blocation\b/],
-		['environment.aqi', { location: 'Beijing\nShanghai' }, /\blocation\b/],
-		['gaming.store', { language: 'fr' }, /\blanguage\b/],
-		['gaming.store', { region: 'usa' }, /\bregion\b/],
-		['academic.citation', { id: '33817056', op: 'metadata' }, {}],
-		['academic.citation', { op: 'metadata', type: 'preprint', year: '2021' }, {}],
-		['academic.paper', { doi: 'doi:10.1038/s41586-021-03819-2' }, {}],
-		['academic.paper', { doi: 'https://doi.org/10.1038/s41586-021-03819-2' }, {}],
-		['academic.paper', { doi: 'https://dx.doi.org/10.1038/s41586-021-03819-2' }, {}],
-		['academic.paper', { doi: 'doi: 10.1038/s41586-021-03819-2' }, /\bdoi\b/],
-		['academic.paper', { min_citations: 5, sort: 'CITED' }, {}],
-		['academic.person', { orcid: '0000-0002-1694-233x' }, {}],
-		['security.vuln', { type: 'cve', value: 'CVE-2021-44228' }, {}],
-		['business.jobs', { type: 'GeneralJobs', salary_min: 80000 }, {}],
-		['business.jobs', { type: 'GeneralJobs', salary_min: -50000 }, /\bsalary_min\b/],
-		['academic.citation', { id: '06101801781-06180334099', op: 'citation' }, {}],
-		[
-			'academic.citation',
-			{ id: '', op: 'metadata', type: 'journal_article,preprint', year: '2023' },
-			{},
-		],
-		[
-			'academic.citation',
-			{
-				id: '10.1038/s41586-021-03819-2',
-				op: 'citations',
-				filter: 'creation:>2020,author_sc:no',
-				sort: 'creation:desc',
-			},
-			{},
-		],
-		['academic.dataset', { year: '2020-2025' }, {}],
-		['agriculture.stats', { item: 'Wheat', domain: 'production', year: '2020,2021' }, {}],
-		['code.snippet', { regex: false }, {}],
-		['security.asset', { target: 'https://example.com/path' }, {}],
-		['security.malware', { ioc: 'd41d8cd98f00b204e9800998ecf8427e' }, {}],
-		['security.malware', { ioc: '2001:db8::1' }, {}],
-		// Internationalized domain names are converted to ASCII before validation.
-		['security.malware', { ioc: '例子。测试' }, {}],
-		['security.asset', { target: '例子。测试' }, {}],
-		['security.malware', { ioc: 'https://example.com/path,tag' }, {}],
-		['security.malware', { ioc: 'http://localhost:8080/a' }, {}],
-		['security.malware', { ioc: dnsNameAtLimit + '.' }, {}],
-		['security.malware', { ioc: 'https://data_node.example.com/a' }, {}],
-		['security.threat_intel', { target: 'APT29' }, {}],
-		['security.threat_intel', { target: 'T1566', type: 'technique' }, {}],
-		['code.doc', {}, /\blibrary\b/],
-		['code.doc', { library: null }, /\blibrary\b/],
-		['code.doc', { library: 'react', undocumented: 'value' }, /unsupported parameters/i],
-		['travel.flight', {}, /(?=.*\bdeparture\b)(?=.*\barrival\b)(?=.*\bdate\b)/],
-		['travel.flight_status', {}, /\bflight_number\b/],
-		[
-			'travel.flight_status',
-			{ flight_number: 'CA981', departure: 'PEK', date: '2026-02-29' },
-			/\bdate\b/,
-		],
-		[
-			'travel.flight_status',
-			{ flight_number: 'CA981', departure: 'PEK', type: 'FlightStatus' },
-			/unsupported parameters/i,
-		],
-		['travel.flight', { ...flight, origin: 'PEK' }, /unsupported parameters/i],
-		['travel.flight', { ...flight, departure: "Xi'an" }, /\bdeparture\b/],
-		['travel.flight', { ...flight, return_date: '2027-01-05' }, /\breturn_date\b/],
-		['travel.flight', { ...flight, max_stops: 2 }, /\bmax_stops\b/],
-		['travel.flight', { ...flight, adults: -1 }, /\badults\b/],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '01/03/2028', return_date: '2028-03-15' },
-			{},
-		],
-		// "return date, empty = one-way; must not be earlier than date"
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '01/03/2028', return_date: '2028-02-29' },
-			/\breturn_date\b/,
-		],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '2027-03-01', return_date: '15/03/2027' },
-			{},
-		],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '2027-03-01', return_date: '28/02/2027' },
-			/\breturn_date\b/,
-		],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '2028-02-29', return_date: '29/02/2028' },
-			{},
-		],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '31/12/2027', return_date: '2028-01-01' },
-			{},
-		],
-		['travel.flight', { ...flight, currency: 'not-a-currency' }, /\bcurrency\b/],
-		// "3-letter ISO currency code, case-insensitive, normalized to uppercase."
-		['travel.flight', { ...flight, currency: 'cny' }, {}],
-		['travel.flight', { ...flight, currency: 'cnh' }, /\bcurrency\b/],
-		[
-			'travel.flight',
-			{ departure: 'PEK', arrival: 'SFO', date: '2027-01-15', return_date: '' },
-			{},
-		],
-		['finance.quote', { type: 'stock', symbol: 'AAPL' }, /\bmarket\b/],
-		['finance.quote', { market: 'US', type: 'stock' }, /\bsymbol\b/],
-		['finance.quote', { market: 'US', type: 'option', symbol: 'AAPL' }, /\btype\b/],
-		[
-			'finance.quote',
-			{ market: 'US', type: 'forex', symbol: 'EURUSD' },
-			/supports market GLOBAL only/,
-		],
-		['finance.quote', { market: 'US', type: 'stock', symbol: 'AAPL', period: '0d' }, /\bperiod\b/],
-		[
-			'finance.quote',
-			{ market: 'US', type: 'stock', symbol: 'AAPL', period: '2026' },
-			/\bperiod\b/,
-		],
-		[
-			'finance.quote',
-			{ market: 'US', type: 'stock', symbol: 'AAPL', operation: 'history', frequency: '1h' },
-			/\bfrequency\b/,
-		],
-		[
-			'finance.quote',
-			{ market: 'US', type: 'stock', symbol: 'AAPL', cn_code: '' },
-			/unsupported parameters/i,
-		],
-		['finance.fundamental', { type: 'overview' }, /(?=.*\bmarket\b)(?=.*\bsymbol\b)/],
-		[
-			'finance.fundamental',
-			{ market: 'US', type: 'overview', symbol: 'AAPL', report_basis: 'quarter' },
-			/\breport_basis\b/,
-		],
-		[
-			'finance.fundamental',
-			{ market: 'US', type: 'overview', symbol: 'AAPL', report_period: 'quarter' },
-			/\breport_period\b/,
-		],
-		[
-			'finance.fundamental',
-			{ market: 'US', type: 'income', symbol: 'AAPL', selection: 'report_end_date' },
-			/\breport_period\b/,
-		],
-		[
-			'finance.fundamental',
-			{ market: 'US', type: 'holder', symbol: 'AAPL' },
-			/supports market CN only/,
-		],
-		[
-			'finance.fundamental',
-			{ market: 'CN', type: 'ratings', symbol: '600519.SH' },
-			/supports market HK, US only/,
-		],
-		['finance.calendar', { market: 'CN', type: 'corporate_action' }, /\bevent_type\b/],
-		['finance.calendar', { market: 'CN', type: 'trade_cal' }, /\bexchange\b/],
-		['finance.calendar', { market: 'US', type: 'earnings', period: '180d' }, /\bperiod\b/],
-		[
-			'finance.calendar',
-			{ market: 'US', type: 'earnings', date_range: '2026-11-01..2027-01-30' },
-			/\bdate_range\b/,
-		],
-		[
-			'finance.calendar',
-			{ market: 'US', type: 'dividends', date_type: 'implementation' },
-			/\bdate_type\b/,
-		],
-		['finance.calendar', { type: 'earnings', cn_code: '600519.SH' }, /unsupported parameters/i],
-		['finance.macro', { type: 'cpi' }, /\bmarket\b/],
-		['finance.macro', { market: 'US', type: 'cpi', period: '5w' }, /\bperiod\b/],
-		['finance.macro', { market: 'US', type: 'pmi' }, /supports market CN only/],
-		['finance.news', { market: 'US', type: 'stock' }, /\bsymbol\b/],
-		[
-			'finance.news',
-			{ market: 'CN', type: 'long_form', news_src: 'future_source' },
-			/\bnews_src\b/,
-		],
-		['finance.news', { type: 'flash' }, /\btype\b/],
-		['finance.news', { market: 'US', type: 'transcript', symbol: 'AAPL' }, /\breport_period\b/],
-		['finance.screen', { market: 'US', type: 'stock', country: 'US' }, /unsupported parameters/i],
-		[
-			'finance.screen',
-			{ market: 'US', type: 'stock', dividend_yield: '0..150' },
-			/\bdividend_yield\b/,
-		],
-		['finance.screen', { market: 'US', type: 'etf', sort: '-market_cap' }, /\bsort\b/],
-		['finance.screen', { market: 'CN', type: 'index_weight' }, /\bsymbol\b/],
-		['gaming.esports', { type: 'player', game_name: 'Hide on Bush#KR1' }, /\bregion\b/],
-		['gaming.esports', { type: 'match_detail', match_id: null }, /\bmatch_id\b/],
-		[
-			'gaming.esports',
-			{ type: 'player', game_name: 'Hide on Bush', region: 'kr' },
-			/\bgame_name\b/,
-		],
-		['gaming.esports', { type: 'leaderboard', region: 'kr', division: 'II' }, /\bdivision\b/],
-		[
-			'gaming.esports',
-			{ type: 'mastery', game_name: 'Hide on Bush#KR1', region: 'kr', count: 0 },
-			/\bcount\b/,
-		],
-		[
-			'gaming.esports',
-			{ type: 'leaderboard', region: 'kr', tier: 'MASTER', division: 'I' },
-			/\bdivision\b/,
-		],
-		['academic.citation', { id: '33817056', type: 'cucumber' }, /\btype\b/],
-		['academic.citation', { id: '33817056', sort: 'creation:sideways' }, /\bsort\b/],
-		['academic.citation', { op: 'citation', id: '10.1038/example' }, /\bid\b/],
-		['academic.citation', { op: 'metadata', id: '0000-0002-1825-0097' }, /\bid\b/],
-		['academic.citation', { id: '33817056', id_type: 'pmid' }, /unsupported parameters/i],
-		['academic.citation', { op: 'citations', sort: 'creation:desc' }, /\bid\b/],
-		['academic.citation', { id: '33817056', year: '2021' }, /keyword search/],
-		[
-			'academic.citation',
-			{ id: '33817056', filter: 'creation:>2020' },
-			/op citations or references/,
-		],
-		['academic.dataset', { year: 2020 }, {}],
-		['academic.dataset', { year: 20 }, /\byear\b/],
-		['academic.dataset', { resource_type: 'd-a-t-a-s-e-t' }, /\bresource_type\b/],
-		['agriculture.stats', { domain: 'production' }, /\bitem\b/],
-		['agriculture.stats', { item: 'Wheat', domain: 'crops' }, /\bdomain\b/],
-		['agriculture.fao', { domain: 'production' }, /Unknown Capability Tag/],
-		['security.intel', { ioc: 'example.com' }, /Unknown Capability Tag/],
-		['code.snippet', { regex: 'yes' }, /\bregex\b/],
-		['legal.legislation', { jurisdiction: 'US', collection: 'CFR', title: 12 }, {}],
-		['legal.legislation', { title: 51 }, {}],
-		['legal.legislation', { title: 12 }, {}],
-		['legal.legislation', { date_from: '2025-01-01', date_to: '2024-01-01' }, {}],
-		['academic.person', { orcid: '0000-0002-1825-0098' }, /\borcid\b/],
-		['security.asset', { target: '???' }, /\btarget\b/],
-		['security.asset', { target: '256.0.0.1' }, /\btarget\b/],
-		['security.asset', { target: '2001:db8:1' }, /\btarget\b/],
-		['security.asset', { target: 'example.com/path' }, /\btarget\b/],
-		['security.threat_intel', { target: '1.1.1.1', type: 'domain' }, /\btarget\b/],
-		['security.threat_intel', { target: 'APT29', type: 'botnet' }, /\btype\b/],
-		['security.malware', { ioc: '???' }, /\bioc\b/],
-		['security.malware', { ioc: '-' }, /\bioc\b/],
-		['security.malware', { ioc: '+++' }, /\bioc\b/],
-		['security.malware', { ioc: 'sha256:-' }, /\bioc\b/],
-		['security.malware', { ioc: 'sha256:_=' }, /\bioc\b/],
-		['security.malware', { ioc: 'example.com,example.org' }, /\bioc\b/],
-		['security.malware', { ioc: 'https://' }, /\bioc\b/],
-		['security.malware', { ioc: 'https:////' }, /\bioc\b/],
-		['security.malware', { ioc: 'https://-' }, /\bioc\b/],
-		['security.malware', { ioc: 'https://example.com,example.org' }, /\bioc\b/],
-		['security.malware', { ioc: '256.0.0.1' }, /\bioc\b/],
-		['security.malware', { ioc: '2001:db8:1' }, /\bioc\b/],
-
-		['security.malware', { ioc: dnsNameAtLimit + 'd' }, /\bioc\b/],
-		['security.malware', { ioc: 'sha512:' + 'ab'.repeat(64) }, /\bioc\b/],
-		['security.malware', { ioc: 'b3:' + 'ab'.repeat(32) }, /\bioc\b/],
-		['security.malware', { ioc: Buffer.alloc(48, 255).toString('base64') }, /\bioc\b/],
-		['health.drug', { type: 'rxnorm' }, /\btype\b/],
-		['business.trade', { hs_code: '123' }, /\bhs_code\b/],
+		['future_domain.new_capability', { custom_field: 'value', count: 5, flag: false, empty: '' }],
+		['travel.flight_status', { flight_number: 'CA981', departure: '' }],
+		['travel.flight_status', { departure: '' }],
+		['travel.flight_status', { flight_number: 'CA981' }],
+		['gaming.esports', { type: 'player', game_name: 'Hide on bush#KR1' }],
+		['finance.fundamental', { market: 'US', type: 'overview', symbol: 'AAPL' }],
+		['finance.quote', { type: 'future_asset', custom_filter: 'raw' }],
+		['academic.paper', { data_source: 'arxiv', sort: 'date', min_citations: 0 }],
 	];
-	for (const [tag, input, expected] of examples) {
+	for (const [tag, input] of examples) {
 		const params = Object.freeze(input);
-		const query = 'saved workflow query';
+		const query = 'pass-through query';
 		for (const parameters of [
 			{ query, options: { tag, params: JSON.stringify(params) } },
 			{ operation: 'batchSearch', queries: [{ query, tag, params }] },
 		]) {
 			const run = await runCase({ parameters });
-			if (expected instanceof RegExp) {
-				assert.equal(run.requests.length, 0, tag);
-				const error = run.output?.[0][0].json;
-				assert.match(error?.error ?? run.message, expected, tag);
-				assert.equal((error?.details ?? run.context).request_id, undefined, tag);
-			} else {
-				assert.equal(run.outcome, 'returned', run.message);
-				assert.equal(run.requests.length, 1, tag);
-				assert.deepEqual(run.requests[0].body, { query, tag, params: { ...params, ...expected } });
-			}
+			assert.equal(run.outcome, 'returned', run.message);
+			assert.equal(run.requests.length, 1, tag);
+			assert.deepEqual(run.requests[0].body, { query, tag, params: { ...params } });
+		}
+	}
+	// Tags without params (or with empty {}) omit params and still reach AnySearch unchanged.
+	for (const tag of ['future_domain.no_params', 'travel.flight']) {
+		for (const parameters of [
+			{ query: 'pass-through empty', options: { tag, params: '{}' } },
+			{ operation: 'batchSearch', queries: [{ query: 'pass-through empty', tag, params: {} }] },
+		]) {
+			const run = await runCase({ parameters });
+			assert.equal(run.outcome, 'returned', run.message);
+			assert.deepEqual(run.requests[0].body, { query: 'pass-through empty', tag });
 		}
 	}
 });
 
-test('every reviewed catalog parameter reaches HTTP on both entry points', async () => {
-	const { tags } = localRequire('./nodes/AnySearch/catalog.json');
-	const cases = localRequire('./test/e2e/search-cases.json');
-	for (const [tag, fields] of Object.entries(tags)) {
-		for (const [field, { required }] of Object.entries(fields)) {
-			const message = "Missing required params for tag '" + tag + "': " + field + '.';
-			assert.equal(
-				missingParameterMessage(message),
-				required ? message : undefined,
-				tag + '.' + field,
-			);
-		}
-	}
-	for (const batch of [false, true]) {
-		const bodies = [];
-		for (const { query, max_results, ...fields } of cases) {
-			const input = { query, ...fields, max_results };
-			const parameters = batch
-				? { operation: 'batchSearch', queries: [input] }
-				: { query, options: { ...fields, maxResults: max_results } };
-			const r = await runCase({ parameters });
-			assert.equal(r.requests.length, 1, fields.tag ?? query);
-			const body = r.requests[0].body;
-			assert.deepEqual(body, input);
-			bodies.push(body);
-		}
-		const coverage = catalogCoverage(bodies, tags);
-		assert.deepEqual(coverage.missing, []);
-		assert.deepEqual(coverage.unexpected, []);
-	}
-});
-
-test('paper search applies the current catalog to legacy fields and values', async () => {
-	const tag = 'academic.paper';
-	const query = 'reviewed paper';
-	for (const [params, message] of [
-		[{ data_source: 'arxiv' }, /unsupported parameters/i],
-		[{ sort: 'date' }, /sort/i],
+test('HTTP 400 validation errors surface server messages for any tag and field without catalog hardcoding', async () => {
+	for (const [response, expected] of [
+		[
+			{
+				code: -1,
+				message: "Missing required params for tag 'future_domain.new_cap': alpha, beta_2.",
+				error_code: 'MISSING_REQUIRED_PARAMS',
+			},
+			"Missing required params for tag 'future_domain.new_cap': alpha, beta_2.",
+		],
+		[
+			{
+				code: -1,
+				message: '',
+				error_message: "Missing required params for tag 'travel.flight_status': flight_number.",
+				error_code: 'MISSING_REQUIRED_PARAMS',
+			},
+			"Missing required params for tag 'travel.flight_status': flight_number.",
+		],
+		[
+			{
+				code: -1,
+				message:
+					'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
+				error_code: 'INVALID_REQUEST',
+			},
+			'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
+		],
+		[
+			{
+				code: -1,
+				message: "Invalid parameter 'region': required when type is player.",
+				error_code: 'PARAM_INVALID',
+			},
+			"Invalid parameter 'region': required when type is player.",
+		],
+		[
+			{
+				code: -1,
+				error_message: 'Unsupported value for sort.',
+				error_code: 'INVALID_PARAMS',
+			},
+			'Unsupported value for sort.',
+		],
 	]) {
-		const single = await runCase({ parameters: { query, options: { tag, params } } });
-		assert.match(single.message, message);
-		assert.equal(single.requests.length, 0);
-		const batch = await runCase({
-			parameters: { operation: 'batchSearch', queries: [{ query, tag, params }] },
+		const r = await runCase({
+			statusCode: 400,
+			headers: { 'X-Request-ID': 'validation-400-id' },
+			response,
 		});
-		assert.match(batch.output[0][0].json.error, message);
-		assert.equal(batch.requests.length, 0);
+		assert.equal(r.outcome, 'error');
+		assert.equal(r.message, expected);
+		assert.equal(r.context.http_status, 400);
+		assert.equal(r.context.request_id, 'validation-400-id');
+		assert.equal(r.context.code, -1);
+		assert.equal(r.context.error_code, response.error_code);
 	}
 });
 
-test('unrecognized 400 messages and credential-like fields stay private, including after rerouting', async () => {
-	for (const message of [
-		'Your new password is PRIVATE_UPSTREAM_PASSWORD',
-		"Missing required params for tag 'travel.flight_status': as_sk_private.",
-		"Missing required params for tag 'travel.private': flight_number.",
-		"Missing required params for tag 'travel.flight_status': flight_number.\nPRIVATE_UPSTREAM_PASSWORD",
+test('unrecognized, secret-bearing, multiline, or oversized 400 messages stay private', async () => {
+	for (const [message, error_code] of [
+		['Your new password is PRIVATE_UPSTREAM_PASSWORD', undefined],
+		["Missing required params for tag 'travel.flight_status': as_sk_private.", undefined],
+		["Missing required params for tag 'as_sk_private.tag': field.", 'MISSING_REQUIRED_PARAMS'],
+		[
+			"Missing required params for tag 'travel.flight_status': flight_number.\nPRIVATE_UPSTREAM_PASSWORD",
+			'MISSING_REQUIRED_PARAMS',
+		],
+		['Invalid api_key=PRIVATE_UPSTREAM_KEY', 'INVALID_REQUEST'],
+		['Invalid secret value PRIVATE_SECRET', 'PARAM_INVALID'],
+		['Bearer PRIVATE_TOKEN rejected', 'INVALID_PARAMS'],
+		['access_token PRIVATE_TOKEN rejected', 'INVALID_REQUEST'],
+		['Line 1\nLine 2', 'INVALID_REQUEST'],
+		['x'.repeat(301), 'INVALID_REQUEST'],
+		['Unrecognized internal failure PRIVATE_DETAIL', 'INTERNAL_ERROR'],
 	]) {
 		const r = await runCase({
 			statusCode: 400,
 			continueOnFail: true,
-			response: { code: -1, request_id: 'as_sk_private', message },
+			response: { code: -1, request_id: 'as_sk_private', message, error_code },
 			headers: { 'x-request-id': 'safe-header-id' },
 		});
 		const item = r.output[0][0].json;
@@ -1370,20 +1038,137 @@ test('unrecognized 400 messages and credential-like fields stay private, includi
 	}
 });
 
-test('search repairs duplicated Reddit origins and preserves paths, empty URLs and other origins', async () => {
-	const origin = 'https://www.reddit.com';
-	const path = '/r/Python/comments/abc/?sort=top#comment';
-	const urls = [origin + origin + path, origin + path, '', origin + 'https://example.com' + path];
-	const results = urls.map((url) => ({ title: '', url, snippet: null }));
-	const r = await runCase({ response: { code: 0, data: { results } } });
-	assert.deepEqual(
-		r.output[0].map((item) => item.json.url),
-		[origin + path, ...urls.slice(1)],
-	);
-	assert.deepEqual(
-		results.map((item) => item.url),
-		urls,
-	);
+test('all documented and standard HTTP error statuses map accurately and retain diagnostics', async () => {
+	const cases = [
+		[
+			400,
+			{ code: -1, error_code: 'OTHER_400', message: 'internal detail' },
+			'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
+		],
+		[
+			401,
+			{ code: -1, error_code: 'invalid_auth', message: 'bad auth' },
+			'AnySearch authentication was rejected. Check the selected API key.',
+		],
+		[
+			401,
+			{ code: -1, error_code: 'invalid_api_key', message: 'Invalid API key.' },
+			'Invalid API key.',
+		],
+		[
+			402,
+			{
+				code: -1,
+				error_code: 'quota_exceeded',
+				message: 'password=PRIVATE_PW api_key=as_sk_private',
+			},
+			'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
+		],
+		[
+			403,
+			{ code: -1, error_code: 'account_disabled', message: 'Account disabled.' },
+			'AnySearch access was denied. Check the account status and API key permissions.',
+		],
+		[
+			403,
+			{
+				code: -1,
+				error_code: 'access_temporarily_restricted',
+				message: 'Access is temporarily restricted.',
+			},
+			'AnySearch access is temporarily restricted. Retry after the restriction expires.',
+		],
+		[
+			404,
+			{ code: -1, error_code: 'not_found', message: 'Not found' },
+			'AnySearch endpoint or resource was not found.',
+		],
+		[
+			408,
+			{ code: -1, error_code: 'request_timeout', message: 'Timed out' },
+			'AnySearch request timed out. Retry later.',
+		],
+		[
+			413,
+			{ code: -1, error_code: 'payload_too_large', message: 'Too large' },
+			'AnySearch rejected the request because the payload is too large.',
+		],
+		[
+			415,
+			{ code: -1, error_code: 'unsupported_media_type', message: 'Bad media type' },
+			'AnySearch requires a JSON request body.',
+		],
+		[
+			415,
+			{ code: -1, message: 'Content-Type must be application/json.' },
+			'Content-Type must be application/json.',
+		],
+		[
+			422,
+			{ code: -1, error_code: 'extract_failed', message: 'Unable to extract content.' },
+			'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
+		],
+		[
+			429,
+			{ code: -1, error_code: 'rate_limited', message: 'Too many requests' },
+			'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
+		],
+		[
+			500,
+			{ code: -1, error_code: 'internal_error', message: 'panic stack trace' },
+			'AnySearch encountered an internal server error. Retry later.',
+		],
+		[
+			502,
+			{ code: -1, error_code: 'bad_gateway', message: 'upstream failed' },
+			'AnySearch is temporarily unavailable. Retry later.',
+		],
+		[
+			502,
+			{ code: -1, message: 'Capabilities temporarily unavailable.' },
+			'Capabilities temporarily unavailable.',
+		],
+		[
+			503,
+			{ code: -1, error_code: 'SERVICE_UNAVAILABLE', message: 'backend down' },
+			'AnySearch is temporarily unavailable. Retry later.',
+		],
+		[
+			503,
+			{
+				code: -1,
+				error_code: 'SERVICE_UNAVAILABLE',
+				message: 'Search is temporarily unavailable. Retry, or retry as a general search.',
+			},
+			'Search is temporarily unavailable. Retry, or retry as a general search.',
+		],
+		[
+			504,
+			{ code: -1, error_code: 'gateway_timeout', message: 'upstream timed out' },
+			'AnySearch gateway timed out. Retry later.',
+		],
+		[302, { code: -1, error_code: 'redirect', message: 'Found' }, 'AnySearch returned HTTP 302.'],
+	];
+	for (const [statusCode, response, expected] of cases) {
+		const request_id = 'status-' + statusCode + '-id';
+		const r = await runCase({
+			statusCode,
+			headers: { 'X-Request-ID': request_id },
+			response: { ...response, request_id },
+		});
+		assert.equal(r.outcome, 'error');
+		assert.equal(r.message, expected, `HTTP ${statusCode}`);
+		assert.equal(r.context.http_status, statusCode);
+		assert.equal(r.context.request_id, request_id);
+		if (statusCode === 402) {
+			assert.equal(r.context.code, undefined);
+			assert.equal(r.context.error_code, undefined);
+			assert(!/PRIVATE|as_sk_/i.test(r.serialized));
+		} else {
+			assert.equal(r.context.code, response.code);
+			assert.equal(r.context.error_code, response.error_code);
+		}
+	}
 });
 
 test('extract preserves Unicode and server truncation boundaries', async () => {

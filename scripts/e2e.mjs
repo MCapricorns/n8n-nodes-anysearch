@@ -11,12 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createModelServer } from '../test/e2e/model-server.mjs';
 import { runFaultWorkflows } from '../test/e2e/fault-workflows.mjs';
-import {
-	addCapabilityChecks,
-	catalogRequestReport,
-	checkCapabilityRequests,
-	checkCatalogRequests,
-} from '../test/e2e/capability-checks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageRoot = path.resolve(process.env.ANYSEARCH_E2E_PACKAGE || root);
@@ -26,14 +20,12 @@ const version = engineRequire('./package.json').version;
 const cli = path.join(n8nRoot, 'bin/n8n');
 const nodeExecutable = process.env.N8N_E2E_NODE || process.execPath;
 const capabilityOnly = process.argv.includes('--capabilities');
-const singleCatalog = process.argv.includes('--single-catalog');
 const faultsOnly = process.argv.includes('--faults');
-const replayOnly = process.argv.includes('--replay-only');
 const smokeOnly = process.argv.includes('--smoke-only');
-assert(!(faultsOnly && (capabilityOnly || singleCatalog)), '--faults runs independently');
+assert(!(faultsOnly && capabilityOnly), '--faults runs independently');
 assert(
-	!smokeOnly || (capabilityOnly && !singleCatalog && !faultsOnly),
-	'--smoke-only requires --capabilities and runs separately from catalog and faults',
+	!smokeOnly || (capabilityOnly && !faultsOnly),
+	'--smoke-only requires --capabilities and runs separately from faults',
 );
 const apiKey = faultsOnly ? '' : (process.env.ANYSEARCH_API_KEY || '').trim();
 assert(
@@ -65,11 +57,17 @@ const redact = (value) =>
 		.join('[REDACTED]')
 		.replace(/as_sk_[A-Za-z0-9_-]+/g, '[REDACTED]')
 		.replace(/(?:password|api_key)\s*[:=]\s*[^\s,"}]+/gi, '[REDACTED]');
+
 function invoke(args, extraEnv = {}, timeoutMs = 300000) {
 	return new Promise((resolve, reject) => {
+		const childEnv = { ...env };
+		for (const [key, value] of Object.entries(extraEnv)) {
+			if (value === undefined) delete childEnv[key];
+			else childEnv[key] = value;
+		}
 		const child = spawn(nodeExecutable, [cli, ...args], {
 			cwd: work,
-			env: { ...env, ...extraEnv },
+			env: childEnv,
 			windowsHide: true,
 			stdio: extraEnv.ANYSEARCH_E2E_TRACE_PIPE ? ['ignore', 'pipe', 'pipe', 'pipe'] : 'pipe',
 		});
@@ -99,6 +97,7 @@ function invoke(args, extraEnv = {}, timeoutMs = 300000) {
 		});
 	});
 }
+
 function executionFrom(stdout) {
 	for (const match of stdout.matchAll(/^\{/gm)) {
 		let depth = 0,
@@ -123,14 +122,8 @@ function executionFrom(stdout) {
 	}
 	throw new Error('n8n did not return execution JSON');
 }
+
 const modelServer = capabilityOnly || faultsOnly ? undefined : await createModelServer();
-const catalogRecords = [];
-const bundledCatalog = path.join(root, 'test/e2e/search-cases.json');
-const catalogFile = process.env.ANYSEARCH_E2E_CASES || (singleCatalog ? bundledCatalog : undefined);
-assert(
-	!replayOnly || (capabilityOnly && singleCatalog && process.env.ANYSEARCH_E2E_CASES),
-	'--replay-only requires --capabilities --single-catalog and ANYSEARCH_E2E_CASES',
-);
 const tests = [];
 const nodes = [
 	{
@@ -143,6 +136,7 @@ const nodes = [
 	},
 ];
 const connections = { Start: { main: [[]] } };
+
 function add(name, parameters, credential, check) {
 	const node = {
 		id: name,
@@ -177,11 +171,13 @@ function add(name, parameters, credential, check) {
 		},
 	});
 }
+
 const smokeRequests = [];
+const passThroughChecks = [];
 
 function addSmokeTests(credential) {
-	function addSmoke(name, path, body, parameters, check) {
-		smokeRequests.push({ name, path, body });
+	function addSmoke(name, endpoint, body, parameters, check) {
+		smokeRequests.push({ name, path: endpoint, body });
 		add(name, parameters, credential, (items) => {
 			assert.equal(items.length, 1);
 			const item = items[0].json;
@@ -263,12 +259,12 @@ function addSmokeTests(credential) {
 		],
 		[
 			'Extract public JSON',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.1/package.json',
+			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.2/package.json',
 			/n8n-nodes-anysearch/i,
 		],
 		[
 			'Extract public plain text',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.1/README.md',
+			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.2/README.md',
 			/n8n-nodes-anysearch/i,
 		],
 		['Extract public IPv4', 'https://1.1.1.1/help', /cloudflare|1\.1\.1\.1/i],
@@ -289,6 +285,199 @@ function addSmokeTests(credential) {
 			},
 		);
 	}
+}
+
+async function addDynamicCapabilityTests(credential) {
+	const response = await fetch('https://api.anysearch.com/v1/domains', {
+		signal: AbortSignal.timeout(30_000),
+	});
+	assert(response.ok, `GET /v1/domains returned HTTP ${response.status}`);
+	const envelope = await response.json();
+	assert.equal(envelope.code, 0, 'GET /v1/domains returned non-zero code');
+	const liveDomains = envelope.data.domains.map((entry) => entry.domain);
+	assert(liveDomains.length > 0, 'Live domain catalog is empty');
+
+	add('Domains', { resource: 'capability', operation: 'getDomains' }, credential, (items) => {
+		assert.equal(items.length, liveDomains.length);
+		assert(items.every((item) => typeof item.json.domain === 'string'));
+	});
+	add(
+		'Subdomains',
+		{
+			resource: 'capability',
+			operation: 'getSubDomains',
+			domains: liveDomains,
+		},
+		credential,
+		(items) => {
+			assert.equal(items.length, liveDomains.length);
+			assert(items.every((item) => Array.isArray(item.json.sub_domains)));
+		},
+	);
+
+	function addPassThrough(name, body, check) {
+		passThroughChecks.push({ name, body });
+		add(
+			name,
+			{
+				resource: 'search',
+				operation: 'search',
+				query: body.query,
+				options: {
+					tag: body.tag,
+					params: JSON.stringify(body.params),
+					maxResults: body.max_results,
+					simplify: false,
+				},
+			},
+			credential,
+			(items) => {
+				assert.equal(items.length, 1);
+				check(items[0].json);
+			},
+		);
+	}
+
+	addPassThrough(
+		'Pass-Through Flight Status Empty Departure',
+		{
+			query: 'CA981 empty departure pass-through',
+			tag: 'travel.flight_status',
+			params: { flight_number: 'CA981', departure: '' },
+			max_results: 1,
+		},
+		(item) => {
+			assert.notEqual(item.details?.http_status, 400, item.error);
+			assert.notEqual(item.details?.http_status, 402, 'Unexpected HTTP 402');
+			assert(item.request_id || item.details?.request_id);
+		},
+	);
+	addPassThrough(
+		'Pass-Through Finance Fundamental',
+		{
+			query: 'AAPL fundamental overview pass-through',
+			tag: 'finance.fundamental',
+			params: { market: 'US', type: 'overview', symbol: 'AAPL' },
+			max_results: 1,
+		},
+		(item) => {
+			assert(!item.error, item.error);
+			assert(item.request_id);
+			assert(Array.isArray(item.results) && item.results.length > 0);
+		},
+	);
+	addPassThrough(
+		'Server 400 Missing Flight Number',
+		{
+			query: 'CA981 missing flight number server 400',
+			tag: 'travel.flight_status',
+			params: { departure: '' },
+			max_results: 1,
+		},
+		(item) => {
+			assert.match(
+				item.error ?? '',
+				/Missing required params for tag 'travel\.flight_status': flight_number\./,
+			);
+			assert.equal(item.details?.http_status, 400);
+			assert.equal(item.details?.error_code, 'MISSING_REQUIRED_PARAMS');
+			assert(item.details?.request_id);
+		},
+	);
+	addPassThrough(
+		'Server 400 Missing Departure',
+		{
+			query: 'CA981 missing departure server 400',
+			tag: 'travel.flight_status',
+			params: { flight_number: 'CA981' },
+			max_results: 1,
+		},
+		(item) => {
+			assert.match(item.error ?? '', /\bdeparture\b/);
+			assert.equal(item.details?.http_status, 400);
+			assert.equal(item.details?.error_code, 'MISSING_REQUIRED_PARAMS');
+			assert(item.details?.request_id);
+		},
+	);
+	addPassThrough(
+		'Server 400 Esports Missing Region',
+		{
+			query: 'Faker missing region server 400',
+			tag: 'gaming.esports',
+			params: { type: 'player', game_name: 'Hide on bush#KR1' },
+			max_results: 1,
+		},
+		(item) => {
+			assert.match(
+				item.error ?? '',
+				/Parameter error\. Follow the get_sub_domains parameter specification/,
+			);
+			assert.equal(item.details?.http_status, 400);
+			assert.equal(item.details?.error_code, 'INVALID_REQUEST');
+			assert(item.details?.request_id);
+		},
+	);
+	addPassThrough(
+		'Server 400 Unknown Tag',
+		{
+			query: 'unknown tag pass-through server 400',
+			tag: 'nonexistent.capability',
+			params: { custom_field: 'value' },
+			max_results: 1,
+		},
+		(item) => {
+			assert.equal(item.error, 'Invalid capability tag.');
+			assert.equal(item.details?.http_status, 400);
+			assert.equal(item.details?.error_code, 'INVALID_TAG');
+			assert(item.details?.request_id);
+		},
+	);
+
+	const batchQueries = [
+		{
+			query: 'React hooks pass-through batch',
+			tag: 'code.doc',
+			params: { library: 'react' },
+			max_results: 1,
+		},
+		{
+			query: 'Flight missing number batch server 400',
+			tag: 'travel.flight_status',
+			params: { departure: '' },
+			max_results: 1,
+		},
+		{ query: '' },
+	];
+	passThroughChecks.push(
+		{ name: 'Batch Search Server 400', body: batchQueries[0], queryIndex: 0 },
+		{ name: 'Batch Search Server 400', body: batchQueries[1], queryIndex: 1 },
+	);
+	add(
+		'Batch Search Server 400',
+		{
+			resource: 'search',
+			operation: 'batchSearch',
+			queries: JSON.stringify(batchQueries),
+		},
+		credential,
+		(items) => {
+			assert.equal(items.length, 3);
+			assert.deepEqual(
+				items.map((item) => item.json.query_index ?? item.json.details?.query_index),
+				[0, 1, 2],
+			);
+			assert(items[0].json.results?.length);
+			assert.match(
+				items[1].json.error ?? '',
+				/Missing required params for tag 'travel\.flight_status': flight_number\./,
+			);
+			assert.equal(items[1].json.details?.http_status, 400);
+			assert.equal(items[1].json.details?.error_code, 'MISSING_REQUIRED_PARAMS');
+			assert(items[1].json.details?.request_id);
+			assert.match(items[2].json.error ?? '', /query.+(?:required|non-empty)/i);
+			assert.deepEqual(items[2].json.details, { query: '', query_index: 2 });
+		},
+	);
 }
 
 function addStandardTests() {
@@ -593,89 +782,15 @@ function addStandardTests() {
 	});
 }
 
-async function addCatalogTests(credential) {
-	const { tags } = JSON.parse(
-		await fs.readFile(path.join(root, 'nodes/AnySearch/catalog.json'), 'utf8'),
-	);
-	const reviewedDomains = [...new Set(Object.keys(tags).map((tag) => tag.split('.')[0]))];
-	add('Domains', { resource: 'capability', operation: 'getDomains' }, credential, (items) => {
-		assert(items.length > 0);
-		assert(items.every((item) => typeof item.json.domain === 'string'));
-	});
-	add(
-		'Subdomains',
-		{
-			resource: 'capability',
-			operation: 'getSubDomains',
-			domains: reviewedDomains,
-		},
-		credential,
-		(items) => {
-			assert.equal(items.length, reviewedDomains.length);
-			assert(items.every((item) => Array.isArray(item.json.sub_domains)));
-		},
-	);
-	if (catalogFile) {
-		const cases = JSON.parse(await fs.readFile(catalogFile, 'utf8'));
-		const dateAfter = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-		for (const entry of cases) {
-			if (path.resolve(catalogFile) !== bundledCatalog) continue;
-			if (entry.tag === 'travel.flight') {
-				entry.params.date = dateAfter(30);
-				if (entry.params.return_date) entry.params.return_date = dateAfter(37);
-			}
-			// Flight status is kept for a limited time, so ask for yesterday.
-			if (entry.tag === 'travel.flight_status' && entry.params.date)
-				entry.params.date = dateAfter(-1);
-		}
-		const groupSize = singleCatalog ? 1 : 5;
-		for (let index = 0; index < cases.length; index += groupSize) {
-			const group = cases.slice(index, index + groupSize);
-			const records = group.map((input) => ({ input }));
-			catalogRecords.push(...records);
-			const { query, max_results, ...options } = records[0].input;
-			add(
-				'Catalog ' + (index / groupSize + 1),
-				singleCatalog
-					? {
-							resource: 'search',
-							operation: 'search',
-							query,
-							options: {
-								...options,
-								params: JSON.stringify(options.params),
-								maxResults: max_results,
-								simplify: false,
-							},
-						}
-					: {
-							resource: 'search',
-							operation: 'batchSearch',
-							queries: JSON.stringify(records.map((record) => record.input)),
-						},
-				credential,
-				(items) => {
-					assert.equal(items.length, group.length);
-					for (const [i, row] of records.entries()) {
-						row.output = items[i].json;
-						if (!singleCatalog)
-							assert.equal(row.output.query_index ?? row.output.details?.query_index, i);
-					}
-				},
-			);
-		}
-	}
-}
-
 if (!faultsOnly) {
 	const credential = apiKey ? 'valid' : null;
 	if (smokeOnly) addSmokeTests(credential);
 	else {
 		if (!capabilityOnly) addStandardTests();
-		if (!capabilityOnly || catalogFile) await addCatalogTests(credential);
-		if (!replayOnly) addCapabilityChecks(add, credential);
+		await addDynamicCapabilityTests(credential);
 	}
 }
+
 async function importCredentials() {
 	const coreRoot = path.dirname(engineRequire.resolve('n8n-core/package.json'));
 	const cipherPath = path.join(coreRoot, 'dist/encryption/aes-256-cbc.js');
@@ -729,14 +844,10 @@ const summary = {
 	nodeBuildSha256: createHash('sha256')
 		.update(await fs.readFile(path.join(packageRoot, 'dist/nodes/AnySearch/AnySearch.node.js')))
 		.digest('hex'),
-	capabilityBuildSha256: createHash('sha256')
-		.update(
-			await fs.readFile(path.join(packageRoot, 'dist/nodes/AnySearch/capabilityParameters.js')),
-		)
-		.digest('hex'),
 	tests: [],
 	requests: [],
 };
+
 async function runLiveWorkflows() {
 	const workflow = {
 		id: 'AnySearchE2E0001',
@@ -764,7 +875,7 @@ async function runLiveWorkflows() {
 			ANYSEARCH_E2E_TRACE: traceFile,
 			ANYSEARCH_E2E_TRACE_PIPE: '1',
 		},
-		300000 + Math.ceil(catalogRecords.length / (singleCatalog ? 1 : 5)) * 60000,
+		300000,
 	);
 	let data;
 	try {
@@ -836,23 +947,6 @@ async function runLiveWorkflows() {
 				http_status: item.json.details?.http_status,
 				code: item.json.details?.code,
 				error_code: item.json.details?.error_code,
-				resultHosts: [
-					...new Set(
-						(item.json.results ?? []).map((result) => {
-							try {
-								return new URL(result.url).hostname;
-							} catch {
-								return 'non-http';
-							}
-						}),
-					),
-				],
-				resultUrls: [
-					...new Set((item.json.results ?? []).map((result) => String(result.url).slice(0, 200))),
-				],
-				resultFields: [
-					...new Set((item.json.results ?? []).flatMap((result) => Object.keys(result))),
-				],
 			}));
 			test.check(items);
 		});
@@ -914,12 +1008,12 @@ async function runLiveWorkflows() {
 	});
 
 	if (smokeOnly) {
-		for (const { name, path, body } of smokeRequests) {
+		for (const { name, path: endpoint, body } of smokeRequests) {
 			verify(name + ' wire request', () => {
 				const id = observations.find((test) => test.name === name)?.results?.[0]?.request_id;
 				const captured = wireRequests.filter(
 					(request) =>
-						request.path === path &&
+						request.path === endpoint &&
 						(body.query ? request.body?.query === body.query : request.body?.url === body.url),
 				);
 				assert.equal(captured.length, 1, 'Expected one POST on the wire');
@@ -935,29 +1029,26 @@ async function runLiveWorkflows() {
 				assert.equal(request.request_id, id, 'Request ID differs');
 			});
 		}
-	}
-	if (!replayOnly && !smokeOnly)
-		verify('Capability HTTP requests', () => checkCapabilityRequests(wireRequests, observations));
-	if (catalogFile && !smokeOnly)
-		verify('Catalog requests and returned results', () => {
-			const domains = runData.Subdomains.at(-1).data.main[0].map((item) => item.json);
-			summary.catalogCoverage = catalogRequestReport(catalogRecords, wireRequests, domains);
-			checkCatalogRequests(summary.catalogCoverage);
-			if (path.resolve(catalogFile) === bundledCatalog) {
-				const listed = runData.Domains.at(-1).data.main[0].map((item) => item.json.domain);
-				assert.deepEqual(domains.map((item) => item.domain).sort(), listed.sort());
-				assert.deepEqual(
-					summary.catalogCoverage.unexpected,
-					[],
-					'Non-catalog parameters in the matrix',
+	} else {
+		verify('Vertical pass-through wire requests', () => {
+			for (const { name, body, queryIndex } of passThroughChecks) {
+				const results = observations.find((test) => test.name === name)?.results;
+				const observed = queryIndex === undefined ? results?.[0] : results?.[queryIndex];
+				const captured = wireRequests.filter(
+					(request) => request.path === '/v1/search' && request.body?.query === body.query,
 				);
-				assert.deepEqual(
-					summary.catalogCoverage.missing,
-					[],
-					'Live catalog fields missing from the matrix',
+				assert.equal(captured.length, 1, `${name}: expected one POST on the wire`);
+				const [request] = captured;
+				assert.equal(request.method, 'POST', name);
+				assert(
+					isDeepStrictEqual(request.body, body),
+					`${name}: outgoing body differs from entered request`,
 				);
+				assert.equal(request.request_id, observed?.request_id, `${name}: Request ID differs`);
 			}
 		});
+	}
+
 	if (!capabilityOnly) {
 		assert(
 			!wireRequests.some(
@@ -1001,6 +1092,7 @@ async function runLiveWorkflows() {
 		assert(summary.maximumConcurrentRequests >= 2 && summary.maximumConcurrentRequests <= 5);
 	}
 }
+
 try {
 	const modules = path.join(env.N8N_USER_FOLDER, '.n8n/nodes/node_modules');
 	const installed = path.join(modules, 'n8n-nodes-anysearch');

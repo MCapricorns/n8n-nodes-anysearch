@@ -3,6 +3,59 @@ import { createServer } from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+const expectedStatusMessages = {
+	400: 'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
+	401: 'AnySearch authentication was rejected. Check the selected API key.',
+	402: 'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
+	403: 'AnySearch access was denied. Check the account status and API key permissions.',
+	404: 'AnySearch endpoint or resource was not found.',
+	408: 'AnySearch request timed out. Retry later.',
+	413: 'AnySearch rejected the request because the payload is too large.',
+	415: 'AnySearch requires a JSON request body.',
+	422: 'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
+	429: 'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
+	500: 'AnySearch encountered an internal server error. Retry later.',
+	502: 'AnySearch is temporarily unavailable. Retry later.',
+	503: 'AnySearch is temporarily unavailable. Retry later.',
+	504: 'AnySearch gateway timed out. Retry later.',
+	302: 'AnySearch returned HTTP 302.',
+};
+
+const structuredScenarios = {
+	'http-400-missing': {
+		status: 400,
+		error_code: 'MISSING_REQUIRED_PARAMS',
+		message: "Missing required params for tag 'future.cap': flight_number, date.",
+		expected: "Missing required params for tag 'future.cap': flight_number, date.",
+	},
+	'http-400-invalid': {
+		status: 400,
+		error_code: 'INVALID_REQUEST',
+		message:
+			'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
+		expected:
+			'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
+	},
+	'http-400-tag': {
+		status: 400,
+		error_code: 'INVALID_TAG',
+		message: 'Invalid tag: SYNTHETIC_SECRET_TAG.',
+		expected: 'Invalid capability tag.',
+	},
+	'http-403-restricted': {
+		status: 403,
+		error_code: 'access_temporarily_restricted',
+		message: 'Access is temporarily restricted. Please retry after the restriction expires.',
+		expected: 'AnySearch access is temporarily restricted. Retry after the restriction expires.',
+	},
+	'http-503-search': {
+		status: 503,
+		error_code: 'SERVICE_UNAVAILABLE',
+		message: 'Search is temporarily unavailable. Retry, or retry as a general search.',
+		expected: 'Search is temporarily unavailable. Retry, or retry as a general search.',
+	},
+};
+
 export async function runFaultWorkflows({
 	invoke,
 	executionFrom,
@@ -12,9 +65,12 @@ export async function runFaultWorkflows({
 	redact,
 	apiKey,
 }) {
-	const privateValues = ['PRIVATE_UPSTREAM_KEY', 'PRIVATE_UPSTREAM_PASSWORD', apiKey].filter(
-		Boolean,
-	);
+	const privateValues = [
+		'PRIVATE_UPSTREAM_KEY',
+		'PRIVATE_UPSTREAM_PASSWORD',
+		'SYNTHETIC_SECRET_TAG',
+		apiKey,
+	].filter(Boolean);
 	const requests = [];
 	const server = createServer(async (request, response) => {
 		const chunks = [];
@@ -32,7 +88,9 @@ export async function runFaultWorkflows({
 					},
 		);
 		if (scenario === 'timeout') return;
-		const status = scenario.startsWith('http-') ? Number(scenario.slice(5)) : 200;
+		const structured = structuredScenarios[scenario];
+		const statusMatch = /^http-(\d{3})$/.exec(scenario);
+		const status = structured ? structured.status : statusMatch ? Number(statusMatch[1]) : 200;
 		response.writeHead(status, {
 			'content-type': 'application/json',
 			'x-request-id': 'fault-' + scenario,
@@ -44,12 +102,19 @@ export async function runFaultWorkflows({
 			request_id: 'fault-' + scenario,
 			data: { results: [{ title: 'Fixture', url: 'https://example.com' }] },
 		};
-		if (status !== 200 || scenario === 'business')
+		if (structured) {
+			Object.assign(envelope, {
+				code: -1,
+				error_code: structured.error_code,
+				message: structured.message,
+			});
+		} else if (status !== 200 || scenario === 'business') {
 			Object.assign(envelope, {
 				code: -1,
 				error_code: 'fixture_failure',
 				message: 'api_key=PRIVATE_UPSTREAM_KEY password=PRIVATE_UPSTREAM_PASSWORD',
 			});
+		}
 		if (scenario === 'business')
 			envelope.message = 'Your new password is PRIVATE_UPSTREAM_PASSWORD';
 		if (scenario === 'invalid-results') envelope.data.results = [{}];
@@ -61,6 +126,10 @@ export async function runFaultWorkflows({
 	const extraEnv = {
 		NODE_OPTIONS: '--require=' + path.join(root, 'test/e2e/fault-proxy.cjs'),
 		ANYSEARCH_E2E_FAULT_PORT: String(server.address().port),
+		HTTP_PROXY: undefined,
+		HTTPS_PROXY: undefined,
+		http_proxy: undefined,
+		https_proxy: undefined,
 	};
 	const tests = [];
 	const nodes = [
@@ -74,8 +143,10 @@ export async function runFaultWorkflows({
 		},
 	];
 	const connections = { Start: { main: [[]] } };
+	const statusCodes = [400, 401, 402, 403, 404, 408, 413, 415, 422, 429, 500, 502, 503, 504, 302];
 	const cases = [
-		...[400, 402, 403, 429, 500, 502, 302].map((status) => 'http-' + status),
+		...statusCodes.map((status) => 'http-' + status),
+		...Object.keys(structuredScenarios),
 		'business',
 		'invalid-results',
 		'invalid-content',
@@ -162,20 +233,33 @@ export async function runFaultWorkflows({
 				const run = data.data.resultData.runData[scenario]?.at(-1);
 				const channel = scenario === 'http-429' ? 1 : 0;
 				const item = run?.data?.main[channel]?.[0];
+				const structured = structuredScenarios[scenario];
+				const statusMatch = /^http-(\d{3})$/.exec(scenario);
 				if (scenario === 'empty-results') {
 					assert.deepEqual(item?.json.results, []);
 					assert.equal(item.json.request_id, 'fault-empty-results');
 				} else assert(item?.json.error, 'Missing error output');
-				if (scenario.startsWith('http-')) {
-					assert.equal(item.json.details.http_status, Number(scenario.slice(5)));
+				if (structured) {
+					assert.equal(item.json.error, structured.expected);
+					assert.equal(item.json.details.http_status, structured.status);
 					assert.equal(item.json.details.request_id, 'fault-' + scenario);
-				}
-				if (scenario === 'http-402') {
-					assert(
-						Object.keys(item.json.details).length === 2,
-						'Extra fields in HTTP 402 diagnostics',
-					);
-				} else if (scenario.startsWith('http-') || scenario === 'business') {
+					assert.equal(item.json.details.code, -1);
+					assert.equal(item.json.details.error_code, structured.error_code);
+				} else if (statusMatch) {
+					const status = Number(statusMatch[1]);
+					assert.equal(item.json.error, expectedStatusMessages[status]);
+					assert.equal(item.json.details.http_status, status);
+					assert.equal(item.json.details.request_id, 'fault-' + scenario);
+					if (status === 402) {
+						assert(
+							Object.keys(item.json.details).length === 2,
+							'Extra fields in HTTP 402 diagnostics',
+						);
+					} else {
+						assert.equal(item.json.details.code, -1);
+						assert.equal(item.json.details.error_code, 'fixture_failure');
+					}
+				} else if (scenario === 'business') {
 					assert.equal(item.json.details.code, -1);
 					assert.equal(item.json.details.error_code, 'fixture_failure');
 				}
