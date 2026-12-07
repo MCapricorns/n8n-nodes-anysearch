@@ -111,38 +111,57 @@ async function runCase(configured) {
 	}
 }
 
+// A case that must fail top-level validation before any HTTP request is sent.
+async function rejected(configured, pattern) {
+	const r = await runCase(configured);
+	assert.equal(r.outcome, 'error');
+	assert.match(r.message, pattern);
+	assert.equal(r.requests.length, 0);
+	return r;
+}
+
+// A case that must reach AnySearch and return items to the next node.
+async function succeeded(configured) {
+	const r = await runCase(configured);
+	assert.equal(r.outcome, 'returned', r.message);
+	return r;
+}
+
+// A case that must fail with a matching message, whether or not HTTP was sent.
+async function failed(configured, pattern) {
+	const r = await runCase(configured);
+	assert.equal(r.outcome, 'error');
+	assert.match(r.message, pattern);
+	return r;
+}
+
+// Parameter builders for the operations the contract covers.
+const extract = (url) => ({ resource: 'extract', operation: 'extract', url });
+const subDomains = (domains) => ({ resource: 'capability', operation: 'getSubDomains', domains });
+const getDomains = () => ({ resource: 'capability', operation: 'getDomains' });
+const batchSearch = (queries) => ({ operation: 'batchSearch', queries });
+
 test('search maps query and max_results and returns one item per result', async () => {
-	const r = await runCase({});
-	assert.equal(r.outcome, 'returned');
+	const r = await succeeded({});
 	assert.equal(r.requests.length, 1);
 	assert.equal(r.requests[0].route, 'anonymous');
 	assert.equal(r.requests[0].method, 'POST');
 	assert.equal(r.requests[0].url, 'https://api.anysearch.com/v1/search');
 	assert.deepEqual(r.requests[0].body, { query: 'offline fixture query', max_results: 2 });
-	assert.deepEqual(r.output, [
-		[
-			{
-				json: { ...success.data.results[0], request_id: success.request_id },
-				pairedItem: { item: 0 },
-			},
-		],
-	]);
+	const json = { ...success.data.results[0], request_id: success.request_id };
+	assert.deepEqual(r.output, [[{ json, pairedItem: { item: 0 } }]]);
 });
 
 test('search maps every optional parameter onto the request body', async () => {
-	const r = await runCase({
-		parameters: {
-			options: {
-				maxResults: 5,
-				tag: 'code.doc',
-				zone: 'cn',
-				language: 'en',
-				format: 'markdown',
-				params: '{"library":"react"}',
-			},
-		},
-	});
-	assert.equal(r.outcome, 'returned');
+	const options = {
+		maxResults: 5,
+		tag: 'code.doc',
+		zone: 'cn',
+		language: 'en',
+		format: 'markdown',
+		params: '{"library":"react"}',
+	};
+	const r = await succeeded({ parameters: { options } });
 	assert.deepEqual(r.requests[0].body, {
 		query: 'offline fixture query',
 		max_results: 5,
@@ -171,13 +190,10 @@ test('Search and Batch Search reject invalid REST request parameters locally', a
 	]) {
 		const { query, max_results, ...options } = input;
 		if (max_results !== undefined) options.maxResults = max_results;
-		const search = await runCase({ parameters: { query, options } });
-		assert.equal(search.outcome, 'error');
-		assert.match(search.message, message);
-		assert.equal(search.requests.length, 0);
+		const search = await rejected({ parameters: { query, options } }, message);
 		assert.equal(search.context.request_id, undefined);
 
-		const batch = await runCase({ parameters: { operation: 'batchSearch', queries: [input] } });
+		const batch = await runCase({ parameters: batchSearch([input]) });
 		assert.equal(batch.requests.length, 0);
 		const { json } = batch.output[0][0];
 		assert.match(json.error, message);
@@ -192,19 +208,15 @@ test('only the single Search editor decodes JSON text for tag parameters', async
 	assert.match(malformed.message, /valid JSON/i);
 	assert.equal(malformed.requests.length, 0);
 	for (const params of ['{"library":"react"}', '']) {
-		const run = await runCase({
-			parameters: { operation: 'batchSearch', queries: [{ query, tag, params }] },
-		});
+		const run = await runCase({ parameters: batchSearch([{ query, tag, params }]) });
 		assert.match(run.output[0][0].json.error, /JSON object/i);
 		assert.equal(run.requests.length, 0);
 	}
 });
 
 test('the Search editor rejects a non-boolean Simplify value before sending HTTP', async () => {
-	const run = await runCase({ parameters: { options: { simplify: 'false' } } });
-	assert.equal(run.outcome, 'error');
-	assert.match(run.message, /simplify must be a boolean/i);
-	assert.equal(run.requests.length, 0);
+	const options = { simplify: 'false' };
+	await rejected({ parameters: { options } }, /simplify must be a boolean/i);
 });
 
 test('both search operations omit params when there are no tag parameters to send', async () => {
@@ -217,10 +229,9 @@ test('both search operations omit params when there are no tag parameters to sen
 	]) {
 		for (const parameters of [
 			{ query, options: { ...fields, params: '{}' } },
-			{ operation: 'batchSearch', queries: [{ query, ...fields, params: {} }] },
+			batchSearch([{ query, ...fields, params: {} }]),
 		]) {
-			const run = await runCase({ parameters });
-			assert.equal(run.outcome, 'returned', run.message);
+			const run = await succeeded({ parameters });
 			assert.deepEqual(run.requests[0].body, { query, ...fields });
 		}
 	}
@@ -256,58 +267,36 @@ test('the single node version marks required REST fields for n8n preflight', () 
 });
 
 test('unsimplified search keeps request_id, results and metadata', async () => {
-	const response = {
-		code: 0,
-		request_id: 'fixture-request-id',
-		data: { results: [], metadata: { pages: 1 } },
-	};
-	const r = await runCase({
+	const data = { results: [], metadata: { pages: 1 } };
+	const response = { code: 0, request_id: 'fixture-request-id', data };
+	const json = { request_id: 'fixture-request-id', ...data };
+	const r = await succeeded({
 		response,
 		parameters: { options: { maxResults: 2, simplify: false } },
 	});
-	assert.equal(r.outcome, 'returned');
-	assert.deepEqual(r.output, [
-		[
-			{
-				json: { request_id: 'fixture-request-id', results: [], metadata: { pages: 1 } },
-				pairedItem: { item: 0 },
-			},
-		],
-	]);
+	assert.deepEqual(r.output, [[{ json, pairedItem: { item: 0 } }]]);
 });
 
 test('valid empty results are accepted as an empty output', async () => {
-	const r = await runCase({ response: { code: 0, data: { results: [] } } });
-	assert.equal(r.outcome, 'returned');
+	const r = await succeeded({ response: { code: 0, data: { results: [] } } });
 	assert.deepEqual(r.output, [[]]);
 });
 
 test('a non-object response body is an error', async () => {
-	const r = await runCase({ response: [] });
-	assert.equal(r.outcome, 'error');
-	assert.match(r.message, /expected a JSON object/);
+	await failed({ response: [] }, /expected a JSON object/);
 });
 
 test('a success envelope without data.results is an error, not an empty result', async () => {
-	const r = await runCase({ response: { code: 0, request_id: 'missing-results', data: {} } });
-	assert.equal(r.outcome, 'error');
-	assert.match(r.message, /data\.results/);
+	await failed({ response: { code: 0, request_id: 'missing-results', data: {} } }, /data\.results/);
 });
 
 test('continued failures retain diagnostics in regular and dedicated n8n error outputs', async () => {
 	for (const mode of [
 		{},
 		{ onError: 'continueErrorOutput' },
-		{
-			onError: 'continueErrorOutput',
-			parameters: { operation: 'batchSearch', queries: [{ query: 'test' }] },
-		},
+		{ onError: 'continueErrorOutput', parameters: batchSearch([{ query: 'test' }]) },
 	]) {
-		const r = await runCase({
-			...mode,
-			continueOnFail: true,
-			statusCode: 429,
-		});
+		const r = await runCase({ ...mode, continueOnFail: true, statusCode: 429 });
 		const item = r.output[0][0];
 		assert.deepEqual(item.pairedItem, { item: 0 });
 		assert.equal(item.error, undefined);
@@ -328,45 +317,27 @@ test('Codex metadata identifies the registered node and excludes the rejected AI
 });
 
 test('extract returns url, title and content', async () => {
-	const response = {
-		code: 0,
-		data: { url: 'https://example.com/page', title: 'Title', content: 'Body' },
-	};
-	const r = await runCase({
-		response,
-		parameters: { resource: 'extract', operation: 'extract', url: 'https://example.com/page' },
-	});
-	assert.equal(r.outcome, 'returned');
-	assert.deepEqual(r.requests[0].body, { url: 'https://example.com/page' });
-	assert.deepEqual(r.output[0][0].json, {
-		url: 'https://example.com/page',
-		title: 'Title',
-		content: 'Body',
-	});
+	const data = { url: 'https://example.com/page', title: 'Title', content: 'Body' };
+	const r = await succeeded({ response: { code: 0, data }, parameters: extract(data.url) });
+	assert.deepEqual(r.requests[0].body, { url: data.url });
+	assert.deepEqual(r.output[0][0].json, data);
 });
 
 test('search rejects malformed documented metadata fields', async () => {
 	for (const metadata of [{ total_results: '5' }, { total_results: 1.5 }, { search_time_ms: {} }]) {
-		const r = await runCase({ response: { ...success, data: { ...success.data, metadata } } });
-		assert.equal(r.outcome, 'error');
-		assert.match(r.message, /invalid metadata/);
-		assert.deepEqual(r.context, {
-			request_id: success.request_id,
-			http_status: 200,
-			code: 0,
-			itemIndex: 0,
-		});
+		const response = { ...success, data: { ...success.data, metadata } };
+		const r = await failed({ response }, /invalid metadata/);
+		const context = { request_id: success.request_id, http_status: 200, code: 0, itemIndex: 0 };
+		assert.deepEqual(r.context, context);
 	}
 });
 
 test('extract trims valid URLs and rejects malformed or unsupported URLs before HTTP', async () => {
 	const url = 'https://example.com/page';
-	const parameters = { resource: 'extract', operation: 'extract' };
-	const trimmed = await runCase({
-		parameters: { ...parameters, url: ` ${url} ` },
+	const trimmed = await succeeded({
+		parameters: extract(` ${url} `),
 		response: { code: 0, data: { url, title: 'Title', content: 'Body' } },
 	});
-	assert.equal(trimmed.outcome, 'returned');
 	assert.deepEqual(trimmed.requests[0].body, { url });
 	assert.equal(trimmed.requests[0].headers['Content-Type'], 'application/json');
 
@@ -401,10 +372,7 @@ test('extract trims valid URLs and rejects malformed or unsupported URLs before 
 		'https://[3fff::1]/',
 		42,
 	]) {
-		const rejected = await runCase({ parameters: { ...parameters, url } });
-		assert.equal(rejected.outcome, 'error');
-		assert.match(rejected.message, /URL/i);
-		assert.equal(rejected.requests.length, 0);
+		await rejected({ parameters: extract(url) }, /URL/i);
 	}
 	for (const url of [
 		'https://8.8.8.8/',
@@ -414,11 +382,10 @@ test('extract trims valid URLs and rejects malformed or unsupported URLs before 
 		'https://[::ffff:8.8.8.8]/',
 		'https://[64:ff9b::808:808]/',
 	]) {
-		const allowed = await runCase({
-			parameters: { ...parameters, url },
+		const allowed = await succeeded({
+			parameters: extract(url),
 			response: { code: 0, data: { url, title: 'Public fixture', content: 'Body' } },
 		});
-		assert.equal(allowed.outcome, 'returned');
 		assert.deepEqual(allowed.requests[0].body, { url });
 	}
 });
@@ -429,26 +396,17 @@ test('extract checks the 16 KiB UTF-8 request-body limit', async () => {
 	const suffix = '文';
 	const remainingBytes = limit - Buffer.byteLength(JSON.stringify({ url: base + suffix }));
 	const url = base + 'a'.repeat(remainingBytes) + suffix;
-	const parameters = { resource: 'extract', operation: 'extract' };
-	const allowed = await runCase({
-		parameters: { ...parameters, url },
+	const allowed = await succeeded({
+		parameters: extract(url),
 		response: { code: 0, data: { url, title: 'Title', content: 'Body' } },
 	});
-	assert.equal(allowed.outcome, 'returned');
 	assert.deepEqual(allowed.requests[0].body, { url });
-	const rejected = await runCase({ parameters: { ...parameters, url: url + 'a' } });
-	assert.equal(rejected.outcome, 'error');
-	assert.match(rejected.message, /16\s*ki?b/i);
-	assert.equal(rejected.requests.length, 0);
+	await rejected({ parameters: extract(url + 'a') }, /16\s*ki?b/i);
 });
 
 test('domain listing returns one item per domain', async () => {
 	const response = { code: 0, data: { domains: [{ domain: 'code', description: 'Code' }] } };
-	const r = await runCase({
-		response,
-		parameters: { resource: 'capability', operation: 'getDomains' },
-	});
-	assert.equal(r.outcome, 'returned');
+	const r = await succeeded({ response, parameters: getDomains() });
 	assert.equal(r.requests[0].method, 'GET');
 	assert.deepEqual(r.output[0][0].json, { domain: 'code', description: 'Code' });
 });
@@ -483,11 +441,7 @@ test('sub-domain listing trims and deduplicates values before repeating the doma
 		['code', 'finance', 'code', '', ' finance '],
 		'code, finance, code, , finance ',
 	]) {
-		const r = await runCase({
-			response,
-			parameters: { resource: 'capability', operation: 'getSubDomains', domains },
-		});
-		assert.equal(r.outcome, 'returned');
+		const r = await succeeded({ response, parameters: subDomains(domains) });
 		assert.equal(
 			r.requests[0].url,
 			'https://api.anysearch.com/v1/sub-domains?domain=code&domain=finance',
@@ -507,7 +461,7 @@ test('sub-domain listing rejects malformed capability definitions', async () => 
 		},
 	]) {
 		const r = await runCase({
-			parameters: { resource: 'capability', operation: 'getSubDomains', domains: ['code'] },
+			parameters: subDomains(['code']),
 			response: { ...success, data: { domains: [{ domain: 'code', sub_domains: [entry] }] } },
 		});
 		assert.equal(r.outcome, 'error');
@@ -518,27 +472,17 @@ test('sub-domain listing rejects malformed capability definitions', async () => 
 
 test('sub-domain listing rejects an empty selection or non-string names locally', async () => {
 	for (const domains of [[], [' ', ''], [42]]) {
-		const r = await runCase({
-			parameters: { resource: 'capability', operation: 'getSubDomains', domains },
-		});
-		assert.equal(r.outcome, 'error');
-		assert.match(r.message, /domain/i);
-		assert.equal(r.requests.length, 0);
+		await rejected({ parameters: subDomains(domains) }, /domain/i);
 	}
 });
 
 test('sub-domain listing rejects a comma-separated value inside the array locally', async () => {
-	const r = await runCase({
-		parameters: { resource: 'capability', operation: 'getSubDomains', domains: ['code,finance'] },
-	});
-	assert.equal(r.outcome, 'error');
-	assert.match(r.message, /separate array entry/);
-	assert.equal(r.requests.length, 0);
+	await rejected({ parameters: subDomains(['code,finance']) }, /separate array entry/);
 });
 
 test('sub-domain listing accepts a successful empty response for an unknown domain', async () => {
 	const r = await runCase({
-		parameters: { resource: 'capability', operation: 'getSubDomains', domains: ['unknown'] },
+		parameters: subDomains(['unknown']),
 		response: { code: 0, data: { domains: [] } },
 	});
 	assert.equal(r.requests[0].url, 'https://api.anysearch.com/v1/sub-domains?domain=unknown');
@@ -560,14 +504,13 @@ test('a configured non-empty key uses the authenticated helper', async () => {
 test('authentication resolves and reuses the credential for the current input item', async () => {
 	const lookedUp = [];
 	const keys = ['', 'synthetic_second', ' synthetic_third '];
-	const r = await runCase({
+	const r = await succeeded({
 		inputItems: keys.map(() => ({ json: {} })),
 		credentialData(itemIndex) {
 			lookedUp.push(itemIndex);
 			return { apiKey: keys[itemIndex] };
 		},
 	});
-	assert.equal(r.outcome, 'returned', r.message);
 	assert.deepEqual(lookedUp, [0, 1, 2]);
 	assert.deepEqual(
 		r.requests.map(({ headers }) => headers.Authorization),
@@ -601,10 +544,7 @@ test('API keys with whitespace, control characters, or non-ASCII fail in node ex
 			new AnySearchApi().authenticate(data, { url: 'https://api.anysearch.com/v1/domains' }),
 			/visible ASCII characters/,
 		);
-		const r = await runCase({ credentialData: data });
-		assert.equal(r.outcome, 'error');
-		assert.match(r.message, /visible ASCII characters/);
-		assert.equal(r.requests.length, 0);
+		await rejected({ credentialData: data }, /visible ASCII characters/);
 	}
 });
 
@@ -617,8 +557,7 @@ test('a selected credential that cannot be read fails instead of falling back to
 
 for (const apiKey of ['', '   ']) {
 	test('a selected blank key uses anonymous access: ' + JSON.stringify(apiKey), async () => {
-		const r = await runCase({ credentialData: { apiKey } });
-		assert.equal(r.outcome, 'returned');
+		const r = await succeeded({ credentialData: { apiKey } });
 		assert.equal(r.requests[0].route, 'anonymous');
 		assert.equal(r.requests[0].headers?.Authorization, undefined);
 	});
@@ -644,24 +583,18 @@ for (const status of [401, 402, 429]) {
 
 test('a timeout rejection stays an error', async () => {
 	const error = Object.assign(new Error('Offline request timed out'), { code: 'ETIMEDOUT' });
-	const r = await runCase({ response: error });
-	assert.equal(r.outcome, 'error');
-	assert.match(r.message, /timed out/);
+	await failed({ response: error }, /timed out/);
 });
 
 for (const code of [undefined, '0', 0.5]) {
 	test('search rejects invalid business code: ' + String(code), async () => {
-		const r = await runCase({ response: { code, data: { results: [] } } });
-		assert.equal(r.outcome, 'error');
-		assert.match(r.message, /invalid code/);
+		await failed({ response: { code, data: { results: [] } } }, /invalid code/);
 	});
 }
 
 for (const results of [null, [null]]) {
 	test('search rejects malformed results: ' + JSON.stringify(results), async () => {
-		const r = await runCase({ response: { code: 0, data: { results } } });
-		assert.equal(r.outcome, 'error');
-		assert.match(r.message, /data\.results/);
+		await failed({ response: { code: 0, data: { results } } }, /data\.results/);
 	});
 }
 
@@ -683,8 +616,7 @@ for (const apiKey of ['', '   ', 'synthetic_fixture', ' synthetic_fixture ']) {
 }
 
 test('continueOnFail emits an error item for malformed responses', async () => {
-	const r = await runCase({ response: {}, continueOnFail: true });
-	assert.equal(r.outcome, 'returned');
+	const r = await succeeded({ response: {}, continueOnFail: true });
 	assert.match(r.output[0][0].json.error, /unexpected response/);
 	assert.deepEqual(r.output[0][0].pairedItem, { item: 0 });
 });
@@ -697,7 +629,7 @@ for (const data of [
 	test('extract rejects malformed data: ' + JSON.stringify(data), async () => {
 		const r = await runCase({
 			response: { code: 0, request_id: 'extract-id', data },
-			parameters: { resource: 'extract', operation: 'extract', url: 'https://example.com' },
+			parameters: extract('https://example.com'),
 		});
 		assert.equal(r.outcome, 'error');
 		assert.match(r.message, /extract/i);
@@ -722,17 +654,11 @@ test('search trims the query and uses AnySearch defaults for empty optional stri
 	const input = ` ${query} `;
 	const empty = { zone: '', tag: '', format: '', language: '' };
 	const single = await runCase({ parameters: { query: input, options: empty } });
-	const batch = await runCase({
-		parameters: { operation: 'batchSearch', queries: [{ query: input, ...empty }] },
-	});
+	const batch = await runCase({ parameters: batchSearch([{ query: input, ...empty }]) });
 	for (const run of [single, batch]) assert.deepEqual(run.requests[0].body, { query });
 	for (const maxResults of [1, 10]) {
-		const r = await runCase({
-			parameters: {
-				query: input,
-				options: { maxResults, zone: 'intl', format: 'json', language: 'en' },
-			},
-		});
+		const options = { maxResults, zone: 'intl', format: 'json', language: 'en' };
+		const r = await runCase({ parameters: { query: input, options } });
 		assert.deepEqual(r.requests[0].body, {
 			query,
 			max_results: maxResults,
@@ -763,7 +689,7 @@ test('extract rejects embedded URL credentials before HTTP', async () => {
 		'\u0000//user:synthetic@example.com',
 		'ftp://user:synthetic@example com',
 	]) {
-		const r = await runCase({ parameters: { resource: 'extract', operation: 'extract', url } });
+		const r = await runCase({ parameters: extract(url) });
 		assert.equal(r.outcome, 'error');
 		assert.equal(r.requests.length, 0);
 		assert(!r.serialized.includes('https://user'));
@@ -774,14 +700,11 @@ test('batch searches run concurrently, preserve order and isolate failures', asy
 	let active = 0,
 		peak = 0;
 	const r = await runCase({
-		parameters: {
-			operation: 'batchSearch',
-			queries: [
-				{ query: 'first', max_results: 1 },
-				{ query: 'second' },
-				{ query: 'third', tag: 'code.doc', params: { library: 'react' } },
-			],
-		},
+		parameters: batchSearch([
+			{ query: 'first', max_results: 1 },
+			{ query: 'second' },
+			{ query: 'third', tag: 'code.doc', params: { library: 'react' } },
+		]),
 		response: async (options) => {
 			active++;
 			peak = Math.max(peak, active);
@@ -810,7 +733,7 @@ test('batch searches run concurrently, preserve order and isolate failures', asy
 
 for (const queries of [[], Array(6).fill({ query: 'test' }), null, '{}', 'broken']) {
 	test('batch rejects invalid collection: ' + JSON.stringify(queries), async () => {
-		const r = await runCase({ parameters: { operation: 'batchSearch', queries } });
+		const r = await runCase({ parameters: batchSearch(queries) });
 		assert.equal(r.outcome, 'error');
 		assert.equal(r.requests.length, 0);
 	});
@@ -818,16 +741,13 @@ for (const queries of [[], Array(6).fill({ query: 'test' }), null, '{}', 'broken
 
 test('batch rejects invalid entries locally and still sends valid siblings', async () => {
 	const r = await runCase({
-		parameters: {
-			operation: 'batchSearch',
-			queries: [
-				{ query: 'good' },
-				{ query: '' },
-				{},
-				{ query: { password: 'synthetic' } },
-				{ query: 'bad', extra: 'unknown' },
-			],
-		},
+		parameters: batchSearch([
+			{ query: 'good' },
+			{ query: '' },
+			{},
+			{ query: { password: 'synthetic' } },
+			{ query: 'bad', extra: 'unknown' },
+		]),
 	});
 	assert.deepEqual(
 		r.requests.map(({ body }) => body),
@@ -849,9 +769,7 @@ test('batch rejects invalid entries locally and still sends valid siblings', asy
 test('a sparse Batch Search expression yields an error item instead of an empty output slot', async () => {
 	const queries = Array(2);
 	queries[1] = { query: 'good' };
-	const r = await runCase({
-		parameters: { operation: 'batchSearch', queries },
-	});
+	const r = await runCase({ parameters: batchSearch(queries) });
 	assert.deepEqual(
 		r.requests.map(({ body }) => body),
 		[{ query: 'good' }],
@@ -928,10 +846,9 @@ test('both search operations pass vertical tags and parameters through verbatim 
 		const query = 'pass-through query';
 		for (const parameters of [
 			{ query, options: { tag, params: JSON.stringify(params) } },
-			{ operation: 'batchSearch', queries: [{ query, tag, params }] },
+			batchSearch([{ query, tag, params }]),
 		]) {
-			const run = await runCase({ parameters });
-			assert.equal(run.outcome, 'returned', run.message);
+			const run = await succeeded({ parameters });
 			assert.equal(run.requests.length, 1, tag);
 			assert.deepEqual(run.requests[0].body, { query, tag, params: { ...params } });
 		}
@@ -940,71 +857,53 @@ test('both search operations pass vertical tags and parameters through verbatim 
 	for (const tag of ['future_domain.no_params', 'travel.flight']) {
 		for (const parameters of [
 			{ query: 'pass-through empty', options: { tag, params: '{}' } },
-			{ operation: 'batchSearch', queries: [{ query: 'pass-through empty', tag, params: {} }] },
+			batchSearch([{ query: 'pass-through empty', tag, params: {} }]),
 		]) {
-			const run = await runCase({ parameters });
-			assert.equal(run.outcome, 'returned', run.message);
+			const run = await succeeded({ parameters });
 			assert.deepEqual(run.requests[0].body, { query: 'pass-through empty', tag });
 		}
 	}
 });
 
 test('HTTP 400 validation errors surface server messages for any tag and field without catalog hardcoding', async () => {
-	for (const [response, expected] of [
+	for (const [message, error_message, error_code, expected] of [
 		[
-			{
-				code: -1,
-				message: "Missing required params for tag 'future_domain.new_cap': alpha, beta_2.",
-				error_code: 'MISSING_REQUIRED_PARAMS',
-			},
+			"Missing required params for tag 'future_domain.new_cap': alpha, beta_2.",
+			undefined,
+			'MISSING_REQUIRED_PARAMS',
 			"Missing required params for tag 'future_domain.new_cap': alpha, beta_2.",
 		],
 		[
-			{
-				code: -1,
-				message: '',
-				error_message: "Missing required params for tag 'travel.flight_status': flight_number.",
-				error_code: 'MISSING_REQUIRED_PARAMS',
-			},
+			'',
+			"Missing required params for tag 'travel.flight_status': flight_number.",
+			'MISSING_REQUIRED_PARAMS',
 			"Missing required params for tag 'travel.flight_status': flight_number.",
 		],
 		[
-			{
-				code: -1,
-				message:
-					'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
-				error_code: 'INVALID_REQUEST',
-			},
+			'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
+			undefined,
+			'INVALID_REQUEST',
 			'Parameter error. Follow the get_sub_domains parameter specification and retry with corrected parameters.',
 		],
 		[
-			{
-				code: -1,
-				message: "Invalid parameter 'region': required when type is player.",
-				error_code: 'PARAM_INVALID',
-			},
+			"Invalid parameter 'region': required when type is player.",
+			undefined,
+			'PARAM_INVALID',
 			"Invalid parameter 'region': required when type is player.",
 		],
-		[
-			{
-				code: -1,
-				error_message: 'Unsupported value for sort.',
-				error_code: 'INVALID_PARAMS',
-			},
-			'Unsupported value for sort.',
-		],
+		[undefined, 'Unsupported value for sort.', 'INVALID_PARAMS', 'Unsupported value for sort.'],
 	]) {
 		const r = await runCase({
 			statusCode: 400,
 			headers: { 'X-Request-ID': 'validation-400-id' },
-			response,
+			response: { code: -1, message, error_message, error_code },
 		});
 		assert.equal(r.outcome, 'error');
 		assert.equal(r.message, expected);
 		assert.equal(r.context.http_status, 400);
 		assert.equal(r.context.request_id, 'validation-400-id');
 		assert.equal(r.context.code, -1);
-		assert.equal(r.context.error_code, response.error_code);
+		assert.equal(r.context.error_code, error_code);
 	}
 });
 
@@ -1042,119 +941,96 @@ test('all documented and standard HTTP error statuses map accurately and retain 
 	const cases = [
 		[
 			400,
-			{ code: -1, error_code: 'OTHER_400', message: 'internal detail' },
+			'OTHER_400',
+			'internal detail',
 			'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
 		],
 		[
 			401,
-			{ code: -1, error_code: 'invalid_auth', message: 'bad auth' },
+			'invalid_auth',
+			'bad auth',
 			'AnySearch authentication was rejected. Check the selected API key.',
 		],
-		[
-			401,
-			{ code: -1, error_code: 'invalid_api_key', message: 'Invalid API key.' },
-			'Invalid API key.',
-		],
+		[401, 'invalid_api_key', 'Invalid API key.', 'Invalid API key.'],
 		[
 			402,
-			{
-				code: -1,
-				error_code: 'quota_exceeded',
-				message: 'password=PRIVATE_PW api_key=as_sk_private',
-			},
+			'quota_exceeded',
+			'password=PRIVATE_PW api_key=as_sk_private',
 			'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
 		],
 		[
 			403,
-			{ code: -1, error_code: 'account_disabled', message: 'Account disabled.' },
+			'account_disabled',
+			'Account disabled.',
 			'AnySearch access was denied. Check the account status and API key permissions.',
 		],
 		[
 			403,
-			{
-				code: -1,
-				error_code: 'access_temporarily_restricted',
-				message: 'Access is temporarily restricted.',
-			},
+			'access_temporarily_restricted',
+			'Access is temporarily restricted.',
 			'AnySearch access is temporarily restricted. Retry after the restriction expires.',
 		],
-		[
-			404,
-			{ code: -1, error_code: 'not_found', message: 'Not found' },
-			'AnySearch endpoint or resource was not found.',
-		],
-		[
-			408,
-			{ code: -1, error_code: 'request_timeout', message: 'Timed out' },
-			'AnySearch request timed out. Retry later.',
-		],
+		[404, 'not_found', 'Not found', 'AnySearch endpoint or resource was not found.'],
+		[408, 'request_timeout', 'Timed out', 'AnySearch request timed out. Retry later.'],
 		[
 			413,
-			{ code: -1, error_code: 'payload_too_large', message: 'Too large' },
+			'payload_too_large',
+			'Too large',
 			'AnySearch rejected the request because the payload is too large.',
 		],
+		[415, 'unsupported_media_type', 'Bad media type', 'AnySearch requires a JSON request body.'],
 		[
 			415,
-			{ code: -1, error_code: 'unsupported_media_type', message: 'Bad media type' },
-			'AnySearch requires a JSON request body.',
-		],
-		[
-			415,
-			{ code: -1, message: 'Content-Type must be application/json.' },
+			undefined,
+			'Content-Type must be application/json.',
 			'Content-Type must be application/json.',
 		],
 		[
 			422,
-			{ code: -1, error_code: 'extract_failed', message: 'Unable to extract content.' },
+			'extract_failed',
+			'Unable to extract content.',
 			'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
 		],
 		[
 			429,
-			{ code: -1, error_code: 'rate_limited', message: 'Too many requests' },
+			'rate_limited',
+			'Too many requests',
 			'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
 		],
 		[
 			500,
-			{ code: -1, error_code: 'internal_error', message: 'panic stack trace' },
+			'internal_error',
+			'panic stack trace',
 			'AnySearch encountered an internal server error. Retry later.',
 		],
+		[502, 'bad_gateway', 'upstream failed', 'AnySearch is temporarily unavailable. Retry later.'],
 		[
 			502,
-			{ code: -1, error_code: 'bad_gateway', message: 'upstream failed' },
-			'AnySearch is temporarily unavailable. Retry later.',
-		],
-		[
-			502,
-			{ code: -1, message: 'Capabilities temporarily unavailable.' },
+			undefined,
+			'Capabilities temporarily unavailable.',
 			'Capabilities temporarily unavailable.',
 		],
 		[
 			503,
-			{ code: -1, error_code: 'SERVICE_UNAVAILABLE', message: 'backend down' },
+			'SERVICE_UNAVAILABLE',
+			'backend down',
 			'AnySearch is temporarily unavailable. Retry later.',
 		],
 		[
 			503,
-			{
-				code: -1,
-				error_code: 'SERVICE_UNAVAILABLE',
-				message: 'Search is temporarily unavailable. Retry, or retry as a general search.',
-			},
+			'SERVICE_UNAVAILABLE',
+			'Search is temporarily unavailable. Retry, or retry as a general search.',
 			'Search is temporarily unavailable. Retry, or retry as a general search.',
 		],
-		[
-			504,
-			{ code: -1, error_code: 'gateway_timeout', message: 'upstream timed out' },
-			'AnySearch gateway timed out. Retry later.',
-		],
-		[302, { code: -1, error_code: 'redirect', message: 'Found' }, 'AnySearch returned HTTP 302.'],
+		[504, 'gateway_timeout', 'upstream timed out', 'AnySearch gateway timed out. Retry later.'],
+		[302, 'redirect', 'Found', 'AnySearch returned HTTP 302.'],
 	];
-	for (const [statusCode, response, expected] of cases) {
+	for (const [statusCode, error_code, message, expected] of cases) {
 		const request_id = 'status-' + statusCode + '-id';
 		const r = await runCase({
 			statusCode,
 			headers: { 'X-Request-ID': request_id },
-			response: { ...response, request_id },
+			response: { code: -1, error_code, message, request_id },
 		});
 		assert.equal(r.outcome, 'error');
 		assert.equal(r.message, expected, `HTTP ${statusCode}`);
@@ -1165,34 +1041,31 @@ test('all documented and standard HTTP error statuses map accurately and retain 
 			assert.equal(r.context.error_code, undefined);
 			assert(!/PRIVATE|as_sk_/i.test(r.serialized));
 		} else {
-			assert.equal(r.context.code, response.code);
-			assert.equal(r.context.error_code, response.error_code);
+			assert.equal(r.context.code, -1);
+			assert.equal(r.context.error_code, error_code);
 		}
 	}
 });
 
 test('extract preserves Unicode and server truncation boundaries', async () => {
 	const content = '😀'.repeat(49999) + '文';
-	const r = await runCase({
-		parameters: { resource: 'extract', operation: 'extract', url: 'https://example.com' },
+	const r = await succeeded({
+		parameters: extract('https://example.com'),
 		response: {
 			code: 0,
 			request_id: 'unicode-id',
 			data: { url: 'https://example.com', title: '', content },
 		},
 	});
-	assert.equal(r.outcome, 'returned');
 	assert.equal(r.output[0][0].json.content, content);
 	assert.equal(Array.from(r.output[0][0].json.content).length, 50000);
 });
 
 test('documented API errors retain their status, message, and supplied codes in n8n', async () => {
-	const extract = { resource: 'extract', operation: 'extract', url: 'https://example.com' };
-	const subDomains = { resource: 'capability', operation: 'getSubDomains', domains: ['code'] };
 	for (const [statusCode, message, errorCode, parameters] of [
 		[400, 'Query is required.'],
-		[400, 'At least one domain parameter is required.', undefined, subDomains],
-		[400, 'URL is invalid.', 'invalid_extract_url', extract],
+		[400, 'At least one domain parameter is required.', undefined, subDomains(['code'])],
+		[400, 'URL is invalid.', 'invalid_extract_url', extract('https://example.com')],
 		[401, 'Invalid API key.', 'invalid_api_key'],
 	]) {
 		const r = await runCase({
@@ -1210,7 +1083,7 @@ test('documented API errors retain their status, message, and supplied codes in 
 	}
 	for (const message of ['Unable to extract content from the URL.', 'Extraction failed.']) {
 		const r = await runCase({
-			parameters: extract,
+			parameters: extract('https://example.com'),
 			statusCode: 422,
 			headers: { 'X-Request-ID': 'extract-422-id' },
 			response: { code: -1, message, error_code: 'extract_failed' },
@@ -1265,7 +1138,7 @@ test('missing capability parameters keep their diagnostics for returned and thro
 		thrown(body),
 		{ ...thrown(JSON.stringify(body)), continueOnFail: true },
 		{ ...returned, continueOnFail: true, onError: 'continueErrorOutput' },
-		{ ...returned, parameters: { operation: 'batchSearch', queries: [{ query, tag, params }] } },
+		{ ...returned, parameters: batchSearch([{ query, tag, params }]) },
 	]) {
 		const r = await runCase({ parameters, ...config });
 		assert.equal(r.requests.length, 1);

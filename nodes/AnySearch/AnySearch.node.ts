@@ -1,14 +1,14 @@
 import type {
 	ICredentialsDecrypted,
+	IDataObject,
 	IExecuteFunctions,
+	IHttpRequestOptions,
 	ILoadOptionsFunctions,
 	INode,
 	INodeExecutionData,
 	INodePropertyOptions,
 	INodeType,
 	INodeTypeDescription,
-	IDataObject,
-	IHttpRequestOptions,
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { readAnySearchApiKey } from '../../credentials/AnySearchApi.credentials';
@@ -18,8 +18,20 @@ const CREDENTIAL_NAME = 'anySearchApi';
 const REQUEST_TIMEOUT = 60_000;
 const EXTRACT_BODY_LIMIT = 16 * 1024;
 const CAPABILITY_TAG_PATTERN = /^[^.\s]+\.[^.\s]+$/;
+const SEARCH_STRING_FIELDS = ['tag', 'zone', 'language', 'format'];
 
+type RequestContext = IExecuteFunctions | ILoadOptionsFunctions;
+type Operation = (context: IExecuteFunctions, itemIndex: number) => Promise<INodeExecutionData[]>;
+
+interface AnySearchEnvelope {
+	request_id?: string;
+	data: unknown;
+}
+
+/** Errors that already carry a public message; n8n's HTTP helpers must not remap them. */
 const sanitizedErrors = new WeakSet<Error>();
+
+/** Upstream messages that are safe to show as they are, whatever the status. */
 const publicErrorMessages = new Set([
 	'At least one domain parameter is required.',
 	'Capabilities temporarily unavailable.',
@@ -37,18 +49,32 @@ const VALIDATION_ERROR_CODES = new Set([
 	'INVALID_PARAMS',
 	'INVALID_REQUEST',
 ]);
-
-interface AnySearchEnvelope {
-	request_id?: string;
-	data: unknown;
-}
-
-type AnySearchRequestContext = IExecuteFunctions | ILoadOptionsFunctions;
+const statusMessages: Record<number, string> = {
+	400: 'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
+	401: 'AnySearch authentication was rejected. Check the selected API key.',
+	402: 'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
+	403: 'AnySearch access was denied. Check the account status and API key permissions.',
+	404: 'AnySearch endpoint or resource was not found.',
+	408: 'AnySearch request timed out. Retry later.',
+	413: 'AnySearch rejected the request because the payload is too large.',
+	415: 'AnySearch requires a JSON request body.',
+	422: 'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
+	429: 'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
+	500: 'AnySearch encountered an internal server error. Retry later.',
+	502: 'AnySearch is temporarily unavailable. Retry later.',
+	503: 'AnySearch is temporarily unavailable. Retry later.',
+	504: 'AnySearch gateway timed out. Retry later.',
+};
 
 function objectValue(value: unknown): IDataObject | undefined {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 		? (value as IDataObject)
 		: undefined;
+}
+
+/** Drops undefined entries so diagnostics carry only the fields the node actually knows. */
+function defined<T extends object>(value: T): T {
+	return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
 }
 
 function safeRequestId(value: unknown): string | undefined {
@@ -85,6 +111,23 @@ function safeMessage(value: unknown): string {
 	return value.slice(0, 1000);
 }
 
+/**
+ * Public error context. HTTP 402 bodies can contain generated credentials, so that
+ * status keeps only the status and the request ID.
+ */
+function diagnostics(requestId?: string, httpStatus?: number, body?: IDataObject): IDataObject {
+	const { code, error_code } = httpStatus === 402 ? {} : (body ?? {});
+	return defined({
+		request_id: requestId,
+		http_status: httpStatus,
+		code: typeof code === 'number' && Number.isInteger(code) ? code : undefined,
+		error_code:
+			typeof error_code === 'string' && /^(?!as_sk_)[a-z][a-z\d_-]{0,63}$/i.test(error_code)
+				? error_code
+				: undefined,
+	});
+}
+
 function apiError(
 	node: INode,
 	message: string,
@@ -96,18 +139,7 @@ function apiError(
 	const error = httpStatus
 		? new NodeApiError(node, {}, { message, description, httpCode: String(httpStatus) })
 		: new NodeOperationError(node, message, { description });
-	if (requestId) error.context.request_id = requestId;
-	if (httpStatus) error.context.http_status = httpStatus;
-	if (body && httpStatus !== 402) {
-		if (typeof body.code === 'number' && Number.isInteger(body.code))
-			error.context.code = body.code;
-		if (
-			typeof body.error_code === 'string' &&
-			/^(?!as_sk_)[a-z][a-z\d_-]{0,63}$/i.test(body.error_code)
-		) {
-			error.context.error_code = body.error_code;
-		}
-	}
+	Object.assign(error.context, diagnostics(requestId, httpStatus, body));
 	sanitizedErrors.add(error);
 	return error;
 }
@@ -141,60 +173,42 @@ function isSafeValidationMessage(value: unknown): value is string {
 }
 
 function httpMessage(status: number, body?: IDataObject): string {
-	const upstreamMessage =
-		typeof body?.message === 'string' && body.message.trim() !== ''
-			? body.message
-			: typeof body?.error_message === 'string' && body.error_message.trim() !== ''
-				? body.error_message
-				: undefined;
-	if (status === 403 && body?.error_code === 'access_temporarily_restricted') {
+	const upstream = [body?.message, body?.error_message].find(
+		(value): value is string => typeof value === 'string' && value.trim() !== '',
+	);
+	const errorCode = body?.error_code;
+	if (status === 403 && errorCode === 'access_temporarily_restricted') {
 		return 'AnySearch access is temporarily restricted. Retry after the restriction expires.';
 	}
-	if (status !== 402 && upstreamMessage !== undefined && publicErrorMessages.has(upstreamMessage)) {
-		return upstreamMessage;
+	if (status !== 402 && upstream !== undefined && publicErrorMessages.has(upstream)) {
+		return upstream;
 	}
 	if (status === 400) {
-		const message = missingParameterMessage(upstreamMessage);
-		if (message) return message;
-		if (body?.error_code === 'INVALID_TAG') return 'Invalid capability tag.';
-		if (upstreamMessage !== undefined) {
-			// The service may include input values in these messages.
-			if (/^Invalid zone: .*\. Valid values: cn, intl\.$/s.test(upstreamMessage)) {
+		const missing = missingParameterMessage(upstream);
+		if (missing) return missing;
+		if (errorCode === 'INVALID_TAG') return 'Invalid capability tag.';
+		// The service may include input values in these messages.
+		if (upstream !== undefined) {
+			if (/^Invalid zone: .*\. Valid values: cn, intl\.$/s.test(upstream)) {
 				return 'Invalid zone. Valid values: cn, intl.';
 			}
-			if (upstreamMessage.startsWith('Invalid request body:')) {
+			if (upstream.startsWith('Invalid request body:')) {
 				const field =
 					/into Go struct field SearchRequest\.(query|max_results|tag|zone|language|format|params) of type /.exec(
-						upstreamMessage,
+						upstream,
 					)?.[1];
 				return field ? `Invalid request body field: ${field}.` : 'Invalid request body.';
 			}
 		}
 		if (
-			typeof body?.error_code === 'string' &&
-			VALIDATION_ERROR_CODES.has(body.error_code) &&
-			isSafeValidationMessage(upstreamMessage)
+			typeof errorCode === 'string' &&
+			VALIDATION_ERROR_CODES.has(errorCode) &&
+			isSafeValidationMessage(upstream)
 		) {
-			return upstreamMessage.trim();
+			return upstream.trim();
 		}
 	}
-	const messages: Record<number, string> = {
-		400: 'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
-		401: 'AnySearch authentication was rejected. Check the selected API key.',
-		402: 'AnySearch quota exhausted. Check your account quota or configure an API key at https://www.anysearch.com.',
-		403: 'AnySearch access was denied. Check the account status and API key permissions.',
-		404: 'AnySearch endpoint or resource was not found.',
-		408: 'AnySearch request timed out. Retry later.',
-		413: 'AnySearch rejected the request because the payload is too large.',
-		415: 'AnySearch requires a JSON request body.',
-		422: 'AnySearch could not extract this page. Check that the URL contains publicly accessible supported text.',
-		429: 'AnySearch rate limit exceeded. Wait before retrying or reduce concurrent requests.',
-		500: 'AnySearch encountered an internal server error. Retry later.',
-		502: 'AnySearch is temporarily unavailable. Retry later.',
-		503: 'AnySearch is temporarily unavailable. Retry later.',
-		504: 'AnySearch gateway timed out. Retry later.',
-	};
-	return messages[status] ?? `AnySearch returned HTTP ${status}.`;
+	return statusMessages[status] ?? `AnySearch returned HTTP ${status}.`;
 }
 
 function toUpstreamError(node: INode, error: unknown): NodeOperationError | NodeApiError {
@@ -231,15 +245,10 @@ function errorItem(
 	fields: IDataObject = {},
 ): INodeExecutionData {
 	const failure = toUpstreamError(node, error);
+	const { request_id, http_status, code, error_code } = failure.context;
 	const json = {
 		error: failure.message,
-		details: {
-			...fields,
-			...(failure.context.request_id ? { request_id: failure.context.request_id } : {}),
-			...(failure.context.http_status ? { http_status: failure.context.http_status } : {}),
-			...(failure.context.code !== undefined ? { code: failure.context.code } : {}),
-			...(failure.context.error_code ? { error_code: failure.context.error_code } : {}),
-		},
+		details: { ...fields, ...defined({ request_id, http_status, code, error_code }) },
 	};
 	if (node.onError === 'continueErrorOutput') {
 		// n8n 2.17 checks json.message when routing two-key error items. Expose the
@@ -247,326 +256,6 @@ function errorItem(
 		Object.defineProperty(json, 'message', { value: failure.message });
 	}
 	return { json, pairedItem: { item: itemIndex } };
-}
-
-async function readCredentials(
-	this: AnySearchRequestContext,
-	itemIndex?: number,
-): Promise<ICredentialsDecrypted | undefined> {
-	const selected = this.getNode().credentials?.[CREDENTIAL_NAME];
-	if (!selected) return undefined;
-	const data = await this.getCredentials(CREDENTIAL_NAME, itemIndex);
-	if (readAnySearchApiKey(data.apiKey) === undefined) return undefined;
-	return { id: selected.id ?? '', name: selected.name, type: CREDENTIAL_NAME, data };
-}
-
-async function anySearchRequest(
-	this: AnySearchRequestContext,
-	options: IHttpRequestOptions,
-	itemIndex?: number,
-): Promise<AnySearchEnvelope> {
-	const requestOptions: IHttpRequestOptions = {
-		...options,
-		json: true,
-		timeout: REQUEST_TIMEOUT,
-		disableFollowRedirect: true,
-		returnFullResponse: true,
-		ignoreHttpStatusErrors: true,
-		headers: {
-			...options.headers,
-			...(options.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-			'X-Anysearch-Client': 'n8n-nodes-anysearch',
-		},
-	};
-	let response: { body: unknown; statusCode: number; headers?: IDataObject };
-	try {
-		const credentialsDecrypted = await readCredentials.call(this, itemIndex);
-		response =
-			credentialsDecrypted === undefined
-				? await this.helpers.httpRequest(requestOptions)
-				: await this.helpers.httpRequestWithAuthentication.call(
-						this,
-						CREDENTIAL_NAME,
-						requestOptions,
-						{ credentialsDecrypted },
-					);
-	} catch (error) {
-		throw toUpstreamError(this.getNode(), error);
-	}
-	const { statusCode } = response ?? {};
-	const body = statusCode === 200 ? objectValue(response?.body) : readErrorBody(response?.body);
-	const requestId = responseRequestId(body, response?.headers);
-	if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
-		throw apiError(this.getNode(), 'AnySearch returned an unexpected HTTP response.', requestId);
-	}
-	if (statusCode !== 200) {
-		throw apiError(this.getNode(), httpMessage(statusCode, body), requestId, statusCode, body);
-	}
-	return validateEnvelope(this.getNode(), body, statusCode, requestId);
-}
-
-function validateEnvelope(
-	node: INode,
-	value: IDataObject | undefined,
-	statusCode: number,
-	requestId?: string,
-): AnySearchEnvelope {
-	if (!value)
-		throw apiError(
-			node,
-			'AnySearch returned an unexpected response: expected a JSON object.',
-			requestId,
-			statusCode,
-		);
-	if (typeof value.code !== 'number' || !Number.isInteger(value.code)) {
-		throw apiError(
-			node,
-			'AnySearch returned an unexpected response: missing or invalid code.',
-			requestId,
-			statusCode,
-		);
-	}
-	if (value.code !== 0) {
-		throw apiError(
-			node,
-			`AnySearch API error ${value.code}. Check the request parameters and account status.`,
-			requestId,
-			statusCode,
-			value,
-		);
-	}
-	return { data: value.data, request_id: requestId };
-}
-
-function readDataObject(node: INode, envelope: AnySearchEnvelope, operation: string): IDataObject {
-	const data = objectValue(envelope.data);
-	if (!data)
-		throw invalidData(
-			node,
-			envelope,
-			`AnySearch ${operation} response is missing the data object.`,
-		);
-	return data;
-}
-
-function invalidData(node: INode, envelope: AnySearchEnvelope, message: string) {
-	return apiError(node, message, envelope.request_id, 200, { code: 0 });
-}
-
-function readArrayField(
-	node: INode,
-	envelope: AnySearchEnvelope,
-	data: IDataObject,
-	field: string,
-	operation: string,
-): IDataObject[] {
-	const value = data[field];
-	if (!Array.isArray(value) || value.some((entry) => !objectValue(entry))) {
-		throw invalidData(
-			node,
-			envelope,
-			`AnySearch ${operation} response contains missing or invalid data.${field}.`,
-		);
-	}
-	return value as IDataObject[];
-}
-
-function parseJsonParameter(node: INode, value: string, name: string): IDataObject[string] {
-	try {
-		return JSON.parse(value);
-	} catch {
-		throw new NodeOperationError(node, `${name} must be valid JSON`);
-	}
-}
-
-function searchBody(node: INode, input: IDataObject | undefined): IDataObject {
-	if (!input || typeof input.query !== 'string' || input.query.trim() === '') {
-		throw new NodeOperationError(node, 'Query must be a non-empty string');
-	}
-	const strings = ['tag', 'zone', 'language', 'format'];
-	const allowed = ['query', 'max_results', ...strings, 'params'];
-	if (Object.keys(input).some((key) => !allowed.includes(key))) {
-		throw new NodeOperationError(
-			node,
-			'Search accepts query, max_results, tag, zone, language, format, and params only',
-		);
-	}
-	const query = input.query.trim();
-	const body: IDataObject = { query };
-	if (input.max_results !== undefined) {
-		const max = input.max_results;
-		if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 10) {
-			throw new NodeOperationError(node, 'Max Results must be an integer from 1 to 10');
-		}
-		body.max_results = max;
-	}
-	for (const key of strings) {
-		const value = input[key];
-		if (value === undefined) continue;
-		if (typeof value !== 'string') throw new NodeOperationError(node, `${key} must be a string`);
-		const text = key === 'tag' ? value.trim() : value;
-		if (text !== '') body[key] = text;
-	}
-	if (body.zone !== undefined && body.zone !== 'cn' && body.zone !== 'intl') {
-		throw new NodeOperationError(node, 'Zone must be cn or intl');
-	}
-	if (typeof body.tag === 'string' && !CAPABILITY_TAG_PATTERN.test(body.tag)) {
-		throw new NodeOperationError(node, 'Capability Tag must be a complete domain.sub_domain tag');
-	}
-	if (body.format !== undefined && body.format !== 'json' && body.format !== 'markdown') {
-		throw new NodeOperationError(node, 'Response Format must be json or markdown');
-	}
-	const params = objectValue(input.params);
-	if (
-		input.params !== undefined &&
-		(!params || Object.prototype.toString.call(params) !== '[object Object]')
-	) {
-		throw new NodeOperationError(node, 'Tag Parameters must be a JSON object');
-	}
-	if (params && Object.keys(params).length > 0) {
-		if (body.tag === undefined) {
-			throw new NodeOperationError(
-				node,
-				'Choose a Capability Tag before providing Tag Parameters.',
-			);
-		}
-		body.params = params;
-	}
-	return body;
-}
-
-function readDomains(node: INode, value: unknown): string[] {
-	// Existing workflows can supply a comma-separated expression to the picker.
-	const raw = typeof value === 'string' ? value.split(',') : value;
-	if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string')) {
-		throw new NodeOperationError(node, 'Domain Names or IDs must contain strings');
-	}
-	if (raw.some((entry) => entry.includes(','))) {
-		throw new NodeOperationError(node, 'Each domain name or ID must be a separate array entry');
-	}
-	const domains = raw.map((entry) => entry.trim()).filter(Boolean);
-	if (!domains.length) throw new NodeOperationError(node, 'Domain Names or IDs must not be empty');
-	return [...new Set(domains)];
-}
-
-async function search(
-	this: IExecuteFunctions,
-	body: IDataObject,
-	itemIndex: number,
-): Promise<IDataObject> {
-	const envelope = await anySearchRequest.call(
-		this,
-		{
-			method: 'POST',
-			url: API_BASE_URL + '/v1/search',
-			body,
-		},
-		itemIndex,
-	);
-	const data = readDataObject(this.getNode(), envelope, 'search');
-	const results = readArrayField(this.getNode(), envelope, data, 'results', 'search');
-	if (
-		results.some(
-			(result) =>
-				typeof result.title !== 'string' ||
-				typeof result.url !== 'string' ||
-				['content', 'snippet'].some(
-					(field) => result[field] != null && typeof result[field] !== 'string',
-				),
-		)
-	) {
-		throw invalidData(
-			this.getNode(),
-			envelope,
-			'AnySearch search response contains invalid result fields.',
-		);
-	}
-	const metadata = objectValue(data.metadata);
-	if (
-		data.metadata !== undefined &&
-		(!metadata ||
-			(metadata.total_results !== undefined &&
-				(typeof metadata.total_results !== 'number' ||
-					!Number.isInteger(metadata.total_results) ||
-					metadata.total_results < 0)) ||
-			(metadata.search_time_ms !== undefined &&
-				(typeof metadata.search_time_ms !== 'number' ||
-					!Number.isFinite(metadata.search_time_ms) ||
-					metadata.search_time_ms < 0)))
-	) {
-		throw invalidData(
-			this.getNode(),
-			envelope,
-			'AnySearch search response contains invalid metadata.',
-		);
-	}
-	return {
-		request_id: envelope.request_id,
-		results,
-		metadata: metadata ?? {},
-	};
-}
-
-async function searchOperation(
-	this: IExecuteFunctions,
-	itemIndex: number,
-): Promise<INodeExecutionData[]> {
-	const node = this.getNode();
-	const options = this.getNodeParameter('options', itemIndex, {}) as IDataObject;
-	const { maxResults, simplify, params, ...fields } = options;
-	if (simplify !== undefined && typeof simplify !== 'boolean') {
-		throw new NodeOperationError(node, 'Simplify must be a boolean');
-	}
-	let tagParameters = params;
-	if (params === '') tagParameters = undefined;
-	else if (typeof params === 'string') {
-		tagParameters = parseJsonParameter(node, params, 'Tag Parameters');
-	}
-	const body = searchBody(node, {
-		...fields,
-		query: this.getNodeParameter('query', itemIndex, ''),
-		...(maxResults === undefined ? {} : { max_results: maxResults }),
-		params: tagParameters,
-	});
-	const data = await search.call(this, body, itemIndex);
-	const results = data.results as IDataObject[];
-	return (
-		simplify === false
-			? [data]
-			: results.map((result) => ({ ...result, request_id: data.request_id }))
-	).map((json) => ({ json, pairedItem: { item: itemIndex } }));
-}
-
-async function batchSearchOperation(
-	this: IExecuteFunctions,
-	itemIndex: number,
-): Promise<INodeExecutionData[]> {
-	const node = this.getNode();
-	const value = this.getNodeParameter('queries', itemIndex, '');
-	const queries =
-		typeof value === 'string' && value.trim() !== ''
-			? parseJsonParameter(node, value, 'Queries')
-			: value;
-	if (!Array.isArray(queries) || queries.length < 1 || queries.length > 5) {
-		throw new NodeOperationError(node, 'Queries must contain between 1 and 5 search objects');
-	}
-	return Promise.all(
-		Array.from(queries, async (query: unknown, queryIndex: number) => {
-			const object = objectValue(query);
-			const queryText = object?.query;
-			const identity = {
-				query: typeof queryText === 'string' ? queryText : '',
-				query_index: queryIndex,
-			};
-			try {
-				const body = searchBody(node, object);
-				const data = await search.call(this, body, itemIndex);
-				return { json: { ...identity, ...data }, pairedItem: { item: itemIndex } };
-			} catch (error) {
-				return errorItem(node, error, itemIndex, identity);
-			}
-		}),
-	);
 }
 
 function isNonPublicIPv4Octets(
@@ -661,70 +350,6 @@ function isNonPublicHost(hostname: string): boolean {
 	return isNonPublicIPv4Octets(first, second, third, fourth);
 }
 
-async function extractOperation(
-	this: IExecuteFunctions,
-	itemIndex: number,
-): Promise<INodeExecutionData[]> {
-	const node = this.getNode();
-	const value = this.getNodeParameter('url', itemIndex, '');
-	const submitted = typeof value === 'string' ? value.trim() : '';
-	if (!/^https?:\/\/[^/]/i.test(submitted) || /[\s\p{Cc}\\]/u.test(submitted)) {
-		throw new NodeOperationError(node, 'URL must be an absolute public HTTP(S) URL');
-	}
-	let url: URL;
-	try {
-		url = new URL(submitted);
-	} catch {
-		throw new NodeOperationError(node, 'URL must be an absolute public HTTP(S) URL');
-	}
-	// The API reads public pages only and has no login or account/password capability.
-	if (url.username || url.password) {
-		throw new NodeOperationError(node, 'URL must not contain embedded credentials');
-	}
-	if (url.port === '0') {
-		throw new NodeOperationError(node, 'URL must not use port 0');
-	}
-	if (isNonPublicHost(url.hostname)) {
-		throw new NodeOperationError(node, 'URL must use a public host');
-	}
-	const body = { url: submitted };
-	if (Buffer.byteLength(JSON.stringify(body), 'utf8') > EXTRACT_BODY_LIMIT) {
-		throw new NodeOperationError(node, 'Extract request body must be at most 16 KiB');
-	}
-	const envelope = await anySearchRequest.call(
-		this,
-		{
-			method: 'POST',
-			url: API_BASE_URL + '/v1/extract',
-			body,
-		},
-		itemIndex,
-	);
-	const data = readDataObject(this.getNode(), envelope, 'extract');
-	if (
-		typeof data.url !== 'string' ||
-		typeof data.title !== 'string' ||
-		typeof data.content !== 'string'
-	) {
-		throw invalidData(
-			this.getNode(),
-			envelope,
-			'AnySearch extract response must contain string url, title, and content fields.',
-		);
-	}
-	return [
-		{
-			json: {
-				url: data.url,
-				title: data.title,
-				content: data.content,
-				...(envelope.request_id ? { request_id: envelope.request_id } : {}),
-			},
-			pairedItem: { item: itemIndex },
-		},
-	];
-}
-
 function validCapability(value: unknown): boolean {
 	const entry = objectValue(value);
 	if (typeof entry?.sub_domain !== 'string' || !CAPABILITY_TAG_PATTERN.test(entry.sub_domain)) {
@@ -745,63 +370,367 @@ function validCapability(value: unknown): boolean {
 	);
 }
 
-async function fetchDomains(
-	this: AnySearchRequestContext,
-	selected?: string[],
-	itemIndex?: number,
-): Promise<{ domains: IDataObject[]; requestId?: string }> {
-	let endpoint = '/v1/domains';
-	if (selected) {
-		const searchParams = new URLSearchParams();
-		for (const domain of selected) searchParams.append('domain', domain);
-		endpoint = '/v1/sub-domains?' + searchParams.toString();
-	}
-	const envelope = await anySearchRequest.call(
-		this,
-		{
-			method: 'GET',
-			url: API_BASE_URL + endpoint,
-		},
-		itemIndex,
-	);
-	const data = readDataObject(this.getNode(), envelope, 'capability');
-	const domains = readArrayField(this.getNode(), envelope, data, 'domains', 'capability');
-	if (
-		domains.some(
-			(domain) =>
-				typeof domain.domain !== 'string' ||
-				!domain.domain ||
-				(selected &&
-					(!Array.isArray(domain.sub_domains) ||
-						domain.sub_domains.some((entry) => !validCapability(entry)))),
-		)
-	) {
-		throw invalidData(
-			this.getNode(),
-			envelope,
-			'AnySearch capability response contains invalid domain definitions.',
-		);
-	}
-	return { domains, requestId: envelope.request_id };
+/** `total_results` is a non-negative integer and `search_time_ms` a non-negative finite number. */
+function validMetadata(metadata: IDataObject): boolean {
+	const { total_results: total, search_time_ms: time } = metadata;
+	if (total !== undefined && (typeof total !== 'number' || !Number.isInteger(total) || total < 0))
+		return false;
+	return !(time !== undefined && (typeof time !== 'number' || !Number.isFinite(time) || time < 0));
 }
 
-async function capabilityOperation(
-	this: IExecuteFunctions,
-	itemIndex: number,
-	operation: string,
-): Promise<INodeExecutionData[]> {
-	if (operation !== 'getDomains' && operation !== 'getSubDomains') {
-		throw new NodeOperationError(this.getNode(), 'Unknown capability operation');
+/**
+ * One node item, or one editor picker request, bound to its n8n context: local
+ * validation, REST transport, and response contract checks.
+ */
+class AnySearchSession {
+	readonly node: INode;
+
+	constructor(
+		private readonly context: RequestContext,
+		private readonly itemIndex?: number,
+	) {
+		this.node = context.getNode();
 	}
+
+	error(message: string): NodeOperationError {
+		return new NodeOperationError(this.node, message);
+	}
+
+	parseJson(value: string, name: string): IDataObject[string] {
+		try {
+			return JSON.parse(value);
+		} catch {
+			throw this.error(`${name} must be valid JSON`);
+		}
+	}
+
+	/** Validates the top-level REST protocol fields only; `tag` and `params` go out verbatim. */
+	searchBody(input: IDataObject | undefined): IDataObject {
+		const { query, max_results: maxResults, params, ...strings } = input ?? {};
+		if (typeof query !== 'string' || query.trim() === '')
+			throw this.error('Query must be a non-empty string');
+		if (Object.keys(strings).some((key) => !SEARCH_STRING_FIELDS.includes(key)))
+			throw this.error(
+				'Search accepts query, max_results, tag, zone, language, format, and params only',
+			);
+		const body: IDataObject = { query: query.trim() };
+		if (maxResults !== undefined) {
+			if (
+				typeof maxResults !== 'number' ||
+				!Number.isInteger(maxResults) ||
+				maxResults < 1 ||
+				maxResults > 10
+			)
+				throw this.error('Max Results must be an integer from 1 to 10');
+			body.max_results = maxResults;
+		}
+		for (const key of SEARCH_STRING_FIELDS) {
+			const value = strings[key];
+			if (value === undefined) continue;
+			if (typeof value !== 'string') throw this.error(`${key} must be a string`);
+			const text = key === 'tag' ? value.trim() : value;
+			if (text !== '') body[key] = text;
+		}
+		if (body.zone !== undefined && body.zone !== 'cn' && body.zone !== 'intl')
+			throw this.error('Zone must be cn or intl');
+		if (typeof body.tag === 'string' && !CAPABILITY_TAG_PATTERN.test(body.tag))
+			throw this.error('Capability Tag must be a complete domain.sub_domain tag');
+		if (body.format !== undefined && body.format !== 'json' && body.format !== 'markdown')
+			throw this.error('Response Format must be json or markdown');
+		const tagParameters = objectValue(params);
+		if (params !== undefined && Object.prototype.toString.call(params) !== '[object Object]')
+			throw this.error('Tag Parameters must be a JSON object');
+		if (tagParameters && Object.keys(tagParameters).length > 0) {
+			if (body.tag === undefined)
+				throw this.error('Choose a Capability Tag before providing Tag Parameters.');
+			body.params = tagParameters;
+		}
+		return body;
+	}
+
+	readDomains(value: unknown): string[] {
+		// Existing workflows can supply a comma-separated expression to the picker.
+		const raw = typeof value === 'string' ? value.split(',') : value;
+		if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string'))
+			throw this.error('Domain Names or IDs must contain strings');
+		if (raw.some((entry) => entry.includes(',')))
+			throw this.error('Each domain name or ID must be a separate array entry');
+		const domains = raw.map((entry) => entry.trim()).filter(Boolean);
+		if (!domains.length) throw this.error('Domain Names or IDs must not be empty');
+		return [...new Set(domains)];
+	}
+
+	async search(body: IDataObject): Promise<IDataObject> {
+		const envelope = await this.request({
+			method: 'POST',
+			url: API_BASE_URL + '/v1/search',
+			body,
+		});
+		const data = this.dataObject(envelope, 'search');
+		const results = this.dataArray(envelope, data, 'results', 'search');
+		const isText = (value: unknown) => value == null || typeof value === 'string';
+		if (
+			results.some(
+				(result) =>
+					typeof result.title !== 'string' ||
+					typeof result.url !== 'string' ||
+					!isText(result.content) ||
+					!isText(result.snippet),
+			)
+		)
+			throw this.invalidData(envelope, 'AnySearch search response contains invalid result fields.');
+		const metadata = objectValue(data.metadata);
+		if (data.metadata !== undefined && (!metadata || !validMetadata(metadata)))
+			throw this.invalidData(envelope, 'AnySearch search response contains invalid metadata.');
+		return { request_id: envelope.request_id, results, metadata: metadata ?? {} };
+	}
+
+	async extract(value: unknown): Promise<IDataObject> {
+		const url = this.publicUrl(value);
+		const envelope = await this.request({
+			method: 'POST',
+			url: API_BASE_URL + '/v1/extract',
+			body: { url },
+		});
+		const data = this.dataObject(envelope, 'extract');
+		if (
+			typeof data.url !== 'string' ||
+			typeof data.title !== 'string' ||
+			typeof data.content !== 'string'
+		)
+			throw this.invalidData(
+				envelope,
+				'AnySearch extract response must contain string url, title, and content fields.',
+			);
+		return {
+			url: data.url,
+			title: data.title,
+			content: data.content,
+			...(envelope.request_id ? { request_id: envelope.request_id } : {}),
+		};
+	}
+
+	async domains(selected?: string[]): Promise<{ domains: IDataObject[]; requestId?: string }> {
+		const searchParams = new URLSearchParams();
+		for (const domain of selected ?? []) searchParams.append('domain', domain);
+		const endpoint = selected ? `/v1/sub-domains?${searchParams}` : '/v1/domains';
+		const envelope = await this.request({ method: 'GET', url: API_BASE_URL + endpoint });
+		const data = this.dataObject(envelope, 'capability');
+		const domains = this.dataArray(envelope, data, 'domains', 'capability');
+		if (
+			domains.some(
+				(domain) =>
+					typeof domain.domain !== 'string' ||
+					!domain.domain ||
+					(selected &&
+						(!Array.isArray(domain.sub_domains) ||
+							domain.sub_domains.some((entry) => !validCapability(entry)))),
+			)
+		)
+			throw this.invalidData(
+				envelope,
+				'AnySearch capability response contains invalid domain definitions.',
+			);
+		return { domains, requestId: envelope.request_id };
+	}
+
+	/** Extract pre-flight: absolute public HTTP(S) URL without credentials, within the body limit. */
+	private publicUrl(value: unknown): string {
+		const submitted = typeof value === 'string' ? value.trim() : '';
+		if (!/^https?:\/\/[^/]/i.test(submitted) || /[\s\p{Cc}\\]/u.test(submitted))
+			throw this.error('URL must be an absolute public HTTP(S) URL');
+		let url: URL;
+		try {
+			url = new URL(submitted);
+		} catch {
+			throw this.error('URL must be an absolute public HTTP(S) URL');
+		}
+		// The API reads public pages only and has no login or account/password capability.
+		if (url.username || url.password) throw this.error('URL must not contain embedded credentials');
+		if (url.port === '0') throw this.error('URL must not use port 0');
+		if (isNonPublicHost(url.hostname)) throw this.error('URL must use a public host');
+		if (Buffer.byteLength(JSON.stringify({ url: submitted }), 'utf8') > EXTRACT_BODY_LIMIT)
+			throw this.error('Extract request body must be at most 16 KiB');
+		return submitted;
+	}
+
+	private async request(options: IHttpRequestOptions): Promise<AnySearchEnvelope> {
+		const requestOptions: IHttpRequestOptions = {
+			...options,
+			json: true,
+			timeout: REQUEST_TIMEOUT,
+			disableFollowRedirect: true,
+			returnFullResponse: true,
+			ignoreHttpStatusErrors: true,
+			headers: {
+				...options.headers,
+				...(options.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+				'X-Anysearch-Client': 'n8n-nodes-anysearch',
+			},
+		};
+		let response: { body: unknown; statusCode: number; headers?: IDataObject };
+		try {
+			const credentialsDecrypted = await this.credentials();
+			response =
+				credentialsDecrypted === undefined
+					? await this.context.helpers.httpRequest(requestOptions)
+					: await this.context.helpers.httpRequestWithAuthentication.call(
+							this.context,
+							CREDENTIAL_NAME,
+							requestOptions,
+							{ credentialsDecrypted },
+						);
+		} catch (error) {
+			throw toUpstreamError(this.node, error);
+		}
+		const { statusCode } = response ?? {};
+		const body = statusCode === 200 ? objectValue(response?.body) : readErrorBody(response?.body);
+		const requestId = responseRequestId(body, response?.headers);
+		if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599)
+			throw apiError(this.node, 'AnySearch returned an unexpected HTTP response.', requestId);
+		if (statusCode !== 200)
+			throw apiError(this.node, httpMessage(statusCode, body), requestId, statusCode, body);
+		return this.envelope(body, statusCode, requestId);
+	}
+
+	/** A blank key means anonymous access; a selected credential is never silently skipped. */
+	private async credentials(): Promise<ICredentialsDecrypted | undefined> {
+		const selected = this.node.credentials?.[CREDENTIAL_NAME];
+		if (!selected) return undefined;
+		const data = await this.context.getCredentials(CREDENTIAL_NAME, this.itemIndex);
+		if (readAnySearchApiKey(data.apiKey) === undefined) return undefined;
+		return { id: selected.id ?? '', name: selected.name, type: CREDENTIAL_NAME, data };
+	}
+
+	private envelope(
+		value: IDataObject | undefined,
+		statusCode: number,
+		requestId?: string,
+	): AnySearchEnvelope {
+		const unexpected = (reason: string) =>
+			apiError(
+				this.node,
+				`AnySearch returned an unexpected response: ${reason}`,
+				requestId,
+				statusCode,
+			);
+		if (!value) throw unexpected('expected a JSON object.');
+		if (typeof value.code !== 'number' || !Number.isInteger(value.code))
+			throw unexpected('missing or invalid code.');
+		if (value.code !== 0)
+			throw apiError(
+				this.node,
+				`AnySearch API error ${value.code}. Check the request parameters and account status.`,
+				requestId,
+				statusCode,
+				value,
+			);
+		return { data: value.data, request_id: requestId };
+	}
+
+	private dataObject(envelope: AnySearchEnvelope, operation: string): IDataObject {
+		const data = objectValue(envelope.data);
+		if (!data)
+			throw this.invalidData(
+				envelope,
+				`AnySearch ${operation} response is missing the data object.`,
+			);
+		return data;
+	}
+
+	private dataArray(
+		envelope: AnySearchEnvelope,
+		data: IDataObject,
+		field: string,
+		operation: string,
+	): IDataObject[] {
+		const value = data[field];
+		if (!Array.isArray(value) || value.some((entry) => !objectValue(entry)))
+			throw this.invalidData(
+				envelope,
+				`AnySearch ${operation} response contains missing or invalid data.${field}.`,
+			);
+		return value as IDataObject[];
+	}
+
+	/** A successful envelope with unusable data still carries the request ID and status. */
+	private invalidData(envelope: AnySearchEnvelope, message: string) {
+		return apiError(this.node, message, envelope.request_id, 200, { code: 0 });
+	}
+}
+
+const output = (jsons: IDataObject[], itemIndex: number): INodeExecutionData[] =>
+	jsons.map((json) => ({ json, pairedItem: { item: itemIndex } }));
+
+async function searchOperation(context: IExecuteFunctions, itemIndex: number) {
+	const session = new AnySearchSession(context, itemIndex);
+	const options = context.getNodeParameter('options', itemIndex, {}) as IDataObject;
+	const { maxResults, simplify, params, ...fields } = options;
+	if (simplify !== undefined && typeof simplify !== 'boolean')
+		throw session.error('Simplify must be a boolean');
+	let tagParameters = params;
+	if (params === '') tagParameters = undefined;
+	else if (typeof params === 'string') tagParameters = session.parseJson(params, 'Tag Parameters');
+	const data = await session.search(
+		session.searchBody({
+			...fields,
+			query: context.getNodeParameter('query', itemIndex, ''),
+			...(maxResults === undefined ? {} : { max_results: maxResults }),
+			params: tagParameters,
+		}),
+	);
+	const results = data.results as IDataObject[];
+	return output(
+		simplify === false
+			? [data]
+			: results.map((result) => ({ ...result, request_id: data.request_id })),
+		itemIndex,
+	);
+}
+
+async function batchSearchOperation(context: IExecuteFunctions, itemIndex: number) {
+	const session = new AnySearchSession(context, itemIndex);
+	const value = context.getNodeParameter('queries', itemIndex, '');
+	const queries =
+		typeof value === 'string' && value.trim() !== '' ? session.parseJson(value, 'Queries') : value;
+	if (!Array.isArray(queries) || queries.length < 1 || queries.length > 5)
+		throw session.error('Queries must contain between 1 and 5 search objects');
+	return Promise.all(
+		Array.from(queries, async (query: unknown, queryIndex: number) => {
+			const object = objectValue(query);
+			const identity = {
+				query: typeof object?.query === 'string' ? object.query : '',
+				query_index: queryIndex,
+			};
+			try {
+				const data = await session.search(session.searchBody(object));
+				return { json: { ...identity, ...data }, pairedItem: { item: itemIndex } };
+			} catch (error) {
+				return errorItem(session.node, error, itemIndex, identity);
+			}
+		}),
+	);
+}
+
+async function extractOperation(context: IExecuteFunctions, itemIndex: number) {
+	const session = new AnySearchSession(context, itemIndex);
+	return output([await session.extract(context.getNodeParameter('url', itemIndex, ''))], itemIndex);
+}
+
+async function capabilityOperation(context: IExecuteFunctions, itemIndex: number) {
+	const session = new AnySearchSession(context, itemIndex);
+	const operation = context.getNodeParameter('operation', itemIndex) as string;
+	if (operation !== 'getDomains' && operation !== 'getSubDomains')
+		throw session.error('Unknown capability operation');
 	const selected =
 		operation === 'getSubDomains'
-			? readDomains(this.getNode(), this.getNodeParameter('domains', itemIndex, []))
+			? session.readDomains(context.getNodeParameter('domains', itemIndex, []))
 			: undefined;
-	const { domains, requestId } = await fetchDomains.call(this, selected, itemIndex);
-	return domains.map((domain) => ({
-		json: { ...domain, ...(requestId ? { request_id: requestId } : {}) },
-		pairedItem: { item: itemIndex },
-	}));
+	const { domains, requestId } = await session.domains(selected);
+	return output(
+		domains.map((domain) => ({ ...domain, ...(requestId ? { request_id: requestId } : {}) })),
+		itemIndex,
+	);
 }
 
 export class AnySearch implements INodeType {
@@ -809,7 +738,7 @@ export class AnySearch implements INodeType {
 		loadOptions: {
 			// Get all capability domains for pickers (does not consume quota).
 			async getDomains(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const { domains } = await fetchDomains.call(this);
+				const { domains } = await new AnySearchSession(this).domains();
 				return domains.map((domain) => ({
 					value: String(domain.domain),
 					name: `${String(domain.domain)} — ${String(domain.description ?? '')}`,
@@ -827,18 +756,11 @@ export class AnySearch implements INodeType {
 		subtitle: '={{$parameter["resource"] + ": " + $parameter["operation"]}}',
 		description:
 			'Search the web with unified or vertical capability tags, and extract clean page content, via AnySearch',
-		defaults: {
-			name: 'AnySearch',
-		},
+		defaults: { name: 'AnySearch' },
 		inputs: [NodeConnectionTypes.Main],
 		outputs: [NodeConnectionTypes.Main],
 		usableAsTool: true,
-		credentials: [
-			{
-				name: 'anySearchApi',
-				required: false,
-			},
-		],
+		credentials: [{ name: 'anySearchApi', required: false }],
 		properties: [
 			{
 				displayName: 'Resource',
@@ -846,12 +768,9 @@ export class AnySearch implements INodeType {
 				type: 'options',
 				noDataExpression: true,
 				required: true,
+				default: 'search',
 				options: [
-					{
-						name: 'Search',
-						value: 'search',
-						description: 'Run a unified or vertical web search',
-					},
+					{ name: 'Search', value: 'search', description: 'Run a unified or vertical web search' },
 					{
 						name: 'Extract',
 						value: 'extract',
@@ -863,18 +782,14 @@ export class AnySearch implements INodeType {
 						description: 'Browse domains and capability tags',
 					},
 				],
-				default: 'search',
 			},
 			{
 				displayName: 'Operation',
 				name: 'operation',
 				type: 'options',
 				noDataExpression: true,
-				displayOptions: {
-					show: {
-						resource: ['search'],
-					},
-				},
+				displayOptions: { show: { resource: ['search'] } },
+				default: 'search',
 				options: [
 					{
 						name: 'Search',
@@ -891,7 +806,6 @@ export class AnySearch implements INodeType {
 						action: 'Run batch searches',
 					},
 				],
-				default: 'search',
 			},
 			{
 				displayName: 'Queries',
@@ -908,12 +822,7 @@ export class AnySearch implements INodeType {
 				name: 'query',
 				type: 'string',
 				required: true,
-				displayOptions: {
-					show: {
-						resource: ['search'],
-						operation: ['search'],
-					},
-				},
+				displayOptions: { show: { resource: ['search'], operation: ['search'] } },
 				default: '',
 				placeholder: 'e.g. Go 1.26 release notes',
 				description: 'AnySearch requires a non-empty search query',
@@ -924,12 +833,7 @@ export class AnySearch implements INodeType {
 				type: 'collection',
 				placeholder: 'Add option',
 				default: {},
-				displayOptions: {
-					show: {
-						resource: ['search'],
-						operation: ['search'],
-					},
-				},
+				displayOptions: { show: { resource: ['search'], operation: ['search'] } },
 				options: [
 					{
 						displayName: 'Capability Tag',
@@ -952,10 +856,7 @@ export class AnySearch implements INodeType {
 						displayName: 'Max Results',
 						name: 'maxResults',
 						type: 'number',
-						typeOptions: {
-							minValue: 1,
-							maxValue: 10,
-						},
+						typeOptions: { minValue: 1, maxValue: 10 },
 						default: 10,
 						description: 'Number of results to return (1-10)',
 					},
@@ -964,14 +865,8 @@ export class AnySearch implements INodeType {
 						name: 'format',
 						type: 'options',
 						options: [
-							{
-								name: 'JSON',
-								value: 'json',
-							},
-							{
-								name: 'Markdown',
-								value: 'markdown',
-							},
+							{ name: 'JSON', value: 'json' },
+							{ name: 'Markdown', value: 'markdown' },
 						],
 						default: 'json',
 						description: 'With Markdown, the content field of each result holds rendered Markdown',
@@ -998,19 +893,9 @@ export class AnySearch implements INodeType {
 						name: 'zone',
 						type: 'options',
 						options: [
-							{
-								name: 'Auto',
-								value: '',
-								description: 'Let AnySearch decide the region',
-							},
-							{
-								name: 'China',
-								value: 'cn',
-							},
-							{
-								name: 'International',
-								value: 'intl',
-							},
+							{ name: 'Auto', value: '', description: 'Let AnySearch decide the region' },
+							{ name: 'China', value: 'cn' },
+							{ name: 'International', value: 'intl' },
 						],
 						default: '',
 						description: 'Region preference for results',
@@ -1022,11 +907,8 @@ export class AnySearch implements INodeType {
 				name: 'operation',
 				type: 'options',
 				noDataExpression: true,
-				displayOptions: {
-					show: {
-						resource: ['extract'],
-					},
-				},
+				displayOptions: { show: { resource: ['extract'] } },
+				default: 'extract',
 				options: [
 					{
 						name: 'Extract Content',
@@ -1036,19 +918,13 @@ export class AnySearch implements INodeType {
 						action: 'Extract content from a URL',
 					},
 				],
-				default: 'extract',
 			},
 			{
 				displayName: 'URL',
 				name: 'url',
 				type: 'string',
 				required: true,
-				displayOptions: {
-					show: {
-						resource: ['extract'],
-						operation: ['extract'],
-					},
-				},
+				displayOptions: { show: { resource: ['extract'], operation: ['extract'] } },
 				default: '',
 				placeholder: 'https://example.com/article',
 				description:
@@ -1059,11 +935,8 @@ export class AnySearch implements INodeType {
 				name: 'operation',
 				type: 'options',
 				noDataExpression: true,
-				displayOptions: {
-					show: {
-						resource: ['capability'],
-					},
-				},
+				displayOptions: { show: { resource: ['capability'] } },
+				default: 'getDomains',
 				options: [
 					{
 						name: 'List All Domains',
@@ -1078,22 +951,14 @@ export class AnySearch implements INodeType {
 						action: 'Get sub domains for selected domains',
 					},
 				],
-				default: 'getDomains',
 			},
 			{
 				displayName: 'Domain Names or IDs',
 				name: 'domains',
 				type: 'multiOptions',
 				required: true,
-				typeOptions: {
-					loadOptionsMethod: 'getDomains',
-				},
-				displayOptions: {
-					show: {
-						resource: ['capability'],
-						operation: ['getSubDomains'],
-					},
-				},
+				typeOptions: { loadOptionsMethod: 'getDomains' },
+				displayOptions: { show: { resource: ['capability'], operation: ['getSubDomains'] } },
 				default: [],
 				description:
 					'AnySearch requires at least one domain, e.g. code or finance. Choose from the list, or specify IDs using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
@@ -1102,27 +967,23 @@ export class AnySearch implements INodeType {
 	};
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
-		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
 
-		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+		for (let itemIndex = 0; itemIndex < this.getInputData().length; itemIndex++) {
+			const run = async (operation: Operation) =>
+				returnData.push(...(await operation(this, itemIndex)));
 			try {
 				const resource = this.getNodeParameter('resource', itemIndex) as string;
 				const operation = this.getNodeParameter('operation', itemIndex) as string;
-
-				if (resource === 'search' && operation === 'batchSearch') {
-					returnData.push(...(await batchSearchOperation.call(this, itemIndex)));
-				} else if (resource === 'search' && operation === 'search') {
-					returnData.push(...(await searchOperation.call(this, itemIndex)));
-				} else if (resource === 'extract' && operation === 'extract') {
-					returnData.push(...(await extractOperation.call(this, itemIndex)));
-				} else if (resource === 'capability') {
-					returnData.push(...(await capabilityOperation.call(this, itemIndex, operation)));
-				} else {
+				if (resource === 'search' && operation === 'search') await run(searchOperation);
+				else if (resource === 'search' && operation === 'batchSearch')
+					await run(batchSearchOperation);
+				else if (resource === 'extract' && operation === 'extract') await run(extractOperation);
+				else if (resource === 'capability') await run(capabilityOperation);
+				else
 					throw new NodeOperationError(this.getNode(), `Unknown resource: ${resource}`, {
 						itemIndex,
 					});
-				}
 			} catch (error) {
 				if (this.continueOnFail()) {
 					returnData.push(errorItem(this.getNode(), error, itemIndex));

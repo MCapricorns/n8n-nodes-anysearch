@@ -77,11 +77,13 @@ env -u ANYSEARCH_API_KEY npm run test:e2e -- --capabilities --smoke-only  # anon
 
 ## File map
 
-| Path                                                             | Purpose                                                                                                                                 |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `nodes/AnySearch/AnySearch.node.ts`                              | Operations, REST requests, top-level validation, response envelope validation, and HTTP error mapping.                                  |
-| `credentials/AnySearchApi.credentials.ts`                        | Optional API key credential and Bearer authentication.                                                                                  |
-| `test/contract.test.mjs`                                         | Offline contract tests for pass-through, top-level validation, all HTTP error statuses, SSRF, Batch, credentials, and discovery.        |
-| `scripts/e2e.mjs`                                                | Real-n8n end-to-end runner.                                                                                                             |
-| `test/e2e/fault-workflows.mjs`                                   | Local fault server covering all HTTP status codes, structured 400/403/503 errors, timeouts, malformed responses, and privacy redaction. |
-| `test/e2e/fault-proxy.cjs`, `http-trace.cjs`, `model-server.mjs` | Fault redirection, HTTP wire tracing, and local AI Agent model stub.                                                                    |
+| Path                                           | Purpose                                                                                                                                                |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nodes/AnySearch/AnySearch.node.ts`            | Operations, REST requests, top-level validation, response envelope validation, and HTTP error mapping.                                                 |
+| `credentials/AnySearchApi.credentials.ts`      | Optional API key credential and Bearer authentication.                                                                                                 |
+| `test/contract.test.mjs`                       | Offline contract tests for pass-through, top-level validation, all HTTP error statuses, SSRF, Batch, credentials, and discovery.                       |
+| `scripts/e2e.mjs`                              | Real-n8n end-to-end runner.                                                                                                                            |
+| `test/e2e/workflow.mjs`                        | Node and workflow builders shared by both end-to-end scripts.                                                                                          |
+| `test/e2e/fault-workflows.mjs`                 | Local fault server covering all HTTP status codes, structured 400/403/503 errors, timeouts, malformed responses, and privacy redaction.                |
+| `test/e2e/fault-proxy.cjs`, `model-server.mjs` | Fault redirection for `api.anysearch.com` and the local AI Agent model stub.                                                                           |
+| `test/e2e/http-trace.cjs`                      | HTTP wire tracer. It reads headers after the exchange, so late `Authorization` writes are seen, and reports node traffic to another host as `foreign`. |

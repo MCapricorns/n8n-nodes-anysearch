@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { anySearchNode, buildWorkflow, startNode, workflowNode } from './workflow.mjs';
 
 const expectedStatusMessages = {
 	400: 'AnySearch rejected the parameters. Check the query, URL, and capability definitions.',
@@ -132,16 +133,7 @@ export async function runFaultWorkflows({
 		https_proxy: undefined,
 	};
 	const tests = [];
-	const nodes = [
-		{
-			id: 'start',
-			name: 'Start',
-			type: 'n8n-nodes-base.manualTrigger',
-			typeVersion: 1,
-			position: [0, 0],
-			parameters: {},
-		},
-	];
+	const nodes = [startNode()];
 	const connections = { Start: { main: [[]] } };
 	const statusCodes = [400, 401, 402, 403, 404, 408, 413, 415, 422, 429, 500, 502, 503, 504, 302];
 	const cases = [
@@ -156,14 +148,10 @@ export async function runFaultWorkflows({
 		'empty-results',
 	];
 	for (const [index, scenario] of cases.entries()) {
-		const errorOutput = scenario === 'http-429';
-		nodes.push({
-			id: scenario,
-			name: scenario,
-			type: 'n8n-nodes-anysearch.anySearch',
-			typeVersion: 1,
-			position: [400, index * 100],
-			parameters:
+		nodes.push(
+			anySearchNode(
+				scenario,
+				[400, index * 100],
 				scenario === 'invalid-content'
 					? {
 							resource: 'extract',
@@ -176,39 +164,37 @@ export async function runFaultWorkflows({
 							query: scenario,
 							options: { maxResults: 1, simplify: scenario !== 'empty-results' },
 						},
-			credentials: {
-				anySearchApi: {
-					id: scenario === 'unreadable' ? 'unreadable' : 'invalid',
-					name: scenario === 'unreadable' ? 'unreadable' : 'invalid',
-				},
-			},
-			onError: errorOutput ? 'continueErrorOutput' : 'continueRegularOutput',
-		});
+				scenario === 'unreadable' ? 'unreadable' : 'invalid',
+				scenario === 'http-429' ? 'continueErrorOutput' : 'continueRegularOutput',
+			),
+		);
 		connections.Start.main[0].push({ node: scenario, type: 'main', index: 0 });
 	}
-	nodes.push({
-		id: 'batch-errors',
-		name: 'Batch Error Output',
-		type: 'n8n-nodes-anysearch.anySearch',
-		typeVersion: 1,
-		position: [800, 0],
-		parameters: {
-			resource: 'search',
-			operation: 'batchSearch',
-			queries: JSON.stringify([{ query: 'empty-results' }, { query: 'http-429' }]),
-		},
-		credentials: { anySearchApi: { id: 'invalid', name: 'invalid' } },
-		onError: 'continueErrorOutput',
-	});
+	nodes.push(
+		workflowNode(
+			'batch-errors',
+			'Batch Error Output',
+			'n8n-nodes-anysearch.anySearch',
+			1,
+			[800, 0],
+			{
+				resource: 'search',
+				operation: 'batchSearch',
+				queries: JSON.stringify([{ query: 'empty-results' }, { query: 'http-429' }]),
+			},
+			{
+				credentials: { anySearchApi: { id: 'invalid', name: 'invalid' } },
+				onError: 'continueErrorOutput',
+			},
+		),
+	);
 	connections.Start.main[0].push({ node: 'Batch Error Output', type: 'main', index: 0 });
-	const workflow = {
-		id: 'AnySearchFaults01',
-		name: 'AnySearch transport faults',
-		active: false,
+	const workflow = buildWorkflow(
+		'AnySearchFaults01',
+		'AnySearch transport faults',
 		nodes,
 		connections,
-		settings: { executionOrder: 'v1' },
-	};
+	);
 	async function executeWorkflow(workflow) {
 		const filename = path.join(work, workflow.id + '.json');
 		await fs.writeFile(filename, JSON.stringify(workflow));
@@ -291,16 +277,12 @@ export async function runFaultWorkflows({
 		assert.equal(batch[1][0].json.details.request_id, 'fault-http-429');
 		assert.equal(batch[1][0].json.details.query_index, 1);
 		tests.push({ name: 'batch-error-output', passed: true });
-		const failing = {
-			...workflow,
-			id: 'AnySearchStops001',
-			name: 'AnySearch stop on failure',
-			nodes: [
-				nodes[0],
-				{ ...nodes.find((node) => node.name === 'http-402'), onError: 'stopWorkflow' },
-			],
-			connections: { Start: { main: [[{ node: 'http-402', type: 'main', index: 0 }]] } },
-		};
+		const failing = buildWorkflow(
+			'AnySearchStops001',
+			'AnySearch stop on failure',
+			[nodes[0], { ...nodes.find((node) => node.name === 'http-402'), onError: 'stopWorkflow' }],
+			{ Start: { main: [[{ node: 'http-402', type: 'main', index: 0 }]] } },
+		);
 		const stopped = await executeWorkflow(failing);
 		assert.equal(stopped.status, 'error');
 		assert.equal(stopped.data.resultData.error.context.http_status, 402);
@@ -309,28 +291,25 @@ export async function runFaultWorkflows({
 		assert(!Object.hasOwn(stopped.data.resultData.error.context, 'error_code'));
 		tests.push({ name: 'stop-on-failure', passed: true });
 		for (const onError of ['continueRegularOutput', 'continueErrorOutput', 'stopWorkflow']) {
-			const feedback = {
-				id: 'feedback',
-				name: 'Removed Feedback',
-				type: 'n8n-nodes-anysearch.anySearch',
-				typeVersion: 1,
-				position: [400, 0],
-				parameters: {
+			const feedback = workflowNode(
+				'feedback',
+				'Removed Feedback',
+				'n8n-nodes-anysearch.anySearch',
+				1,
+				[400, 0],
+				{
 					resource: 'feedback',
 					operation: 'score',
 					feedbacks: [{ request_id: 'reviewed-id', score: 4 }],
 				},
-				credentials: { anySearchApi: { id: 'invalid', name: 'invalid' } },
-				onError,
-			};
+				{ credentials: { anySearchApi: { id: 'invalid', name: 'invalid' } }, onError },
+			);
 			const before = requests.length;
-			const result = await executeWorkflow({
-				...workflow,
-				id: 'Feedback' + onError,
-				name: 'Removed Feedback ' + onError,
-				nodes: [nodes[0], feedback],
-				connections: { Start: { main: [[{ node: feedback.name, type: 'main', index: 0 }]] } },
-			});
+			const result = await executeWorkflow(
+				buildWorkflow('Feedback' + onError, 'Removed Feedback ' + onError, [nodes[0], feedback], {
+					Start: { main: [[{ node: feedback.name, type: 'main', index: 0 }]] },
+				}),
+			);
 			assert.equal(requests.length, before, 'Removed Feedback sent an HTTP request');
 			if (onError === 'stopWorkflow') {
 				assert.equal(result.status, 'error');

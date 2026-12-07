@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createModelServer } from '../test/e2e/model-server.mjs';
 import { runFaultWorkflows } from '../test/e2e/fault-workflows.mjs';
+import { anySearchNode, buildWorkflow, startNode, workflowNode } from '../test/e2e/workflow.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageRoot = path.resolve(process.env.ANYSEARCH_E2E_PACKAGE || root);
@@ -125,30 +126,11 @@ function executionFrom(stdout) {
 
 const modelServer = capabilityOnly || faultsOnly ? undefined : await createModelServer();
 const tests = [];
-const nodes = [
-	{
-		id: 'start',
-		name: 'Start',
-		type: 'n8n-nodes-base.manualTrigger',
-		typeVersion: 1,
-		position: [0, 0],
-		parameters: {},
-	},
-];
+const nodes = [startNode()];
 const connections = { Start: { main: [[]] } };
 
 function add(name, parameters, credential, check) {
-	const node = {
-		id: name,
-		name,
-		type: 'n8n-nodes-anysearch.anySearch',
-		typeVersion: 1,
-		position: [400, tests.length * 120],
-		parameters,
-		onError: 'continueRegularOutput',
-		...(credential ? { credentials: { anySearchApi: { id: credential, name: credential } } } : {}),
-	};
-	nodes.push(node);
+	nodes.push(anySearchNode(name, [400, tests.length * 120], parameters, credential));
 	connections.Start.main[0].push({ node: name, type: 'main', index: 0 });
 	tests.push({
 		name,
@@ -171,6 +153,19 @@ function add(name, parameters, credential, check) {
 		},
 	});
 }
+
+const search = (query, options) => ({ resource: 'search', operation: 'search', query, options });
+const extract = (url) => ({ resource: 'extract', operation: 'extract', url });
+const batch = (queries) => ({
+	resource: 'search',
+	operation: 'batchSearch',
+	queries: JSON.stringify(queries),
+});
+const capability = (operation, parameters) => ({
+	resource: 'capability',
+	operation,
+	...parameters,
+});
 
 const smokeRequests = [];
 const passThroughChecks = [];
@@ -197,17 +192,12 @@ function addSmokeTests(credential) {
 			name,
 			'/v1/search',
 			body,
-			{
-				resource: 'search',
-				operation: 'search',
-				query,
-				options: {
-					...options,
-					maxResults: max_results,
-					params: params && JSON.stringify(params),
-					simplify: false,
-				},
-			},
+			search(query, {
+				...options,
+				maxResults: max_results,
+				params: params && JSON.stringify(params),
+				simplify: false,
+			}),
 			(item) => {
 				assert(Array.isArray(item.results), 'Expected a results array');
 				assert(item.results.length > 0, 'Expected at least one result for the fixture');
@@ -249,6 +239,7 @@ function addSmokeTests(credential) {
 		/\bvue(?:js)?\b/i,
 	);
 	addSearch('Search defaults', { query: 'n8n workflow documentation' }, /n8n/i);
+	const release = 'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.2/';
 	for (const [name, url, content] of [
 		['Extract HTTPS', 'https://example.com', /example domain/i],
 		['Extract HTTP', 'http://example.com', /example domain/i],
@@ -257,33 +248,19 @@ function addSmokeTests(credential) {
 			'https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F',
 			/example domain/i,
 		],
-		[
-			'Extract public JSON',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.2/package.json',
-			/n8n-nodes-anysearch/i,
-		],
-		[
-			'Extract public plain text',
-			'https://raw.githubusercontent.com/MCapricorns/n8n-nodes-anysearch/1.2.2/README.md',
-			/n8n-nodes-anysearch/i,
-		],
+		['Extract public JSON', release + 'package.json', /n8n-nodes-anysearch/i],
+		['Extract public plain text', release + 'README.md', /n8n-nodes-anysearch/i],
 		['Extract public IPv4', 'https://1.1.1.1/help', /cloudflare|1\.1\.1\.1/i],
 		['Extract public IPv6', 'https://[2606:4700:4700::1111]/help', /cloudflare|1\.1\.1\.1/i],
 	]) {
-		addSmoke(
-			name,
-			'/v1/extract',
-			{ url },
-			{ resource: 'extract', operation: 'extract', url },
-			(item) => {
-				assert.match(item.url, /^https?:\/\//i, 'Expected returned URL');
-				assert.match(
-					[item.title, item.content].join(' '),
-					content,
-					'Content did not identify the target',
-				);
-			},
-		);
+		addSmoke(name, '/v1/extract', { url }, extract(url), (item) => {
+			assert.match(item.url, /^https?:\/\//i, 'Expected returned URL');
+			assert.match(
+				[item.title, item.content].join(' '),
+				content,
+				'Content did not identify the target',
+			);
+		});
 	}
 }
 
@@ -297,39 +274,25 @@ async function addDynamicCapabilityTests(credential) {
 	const liveDomains = envelope.data.domains.map((entry) => entry.domain);
 	assert(liveDomains.length > 0, 'Live domain catalog is empty');
 
-	add('Domains', { resource: 'capability', operation: 'getDomains' }, credential, (items) => {
+	add('Domains', capability('getDomains'), credential, (items) => {
 		assert.equal(items.length, liveDomains.length);
 		assert(items.every((item) => typeof item.json.domain === 'string'));
 	});
-	add(
-		'Subdomains',
-		{
-			resource: 'capability',
-			operation: 'getSubDomains',
-			domains: liveDomains,
-		},
-		credential,
-		(items) => {
-			assert.equal(items.length, liveDomains.length);
-			assert(items.every((item) => Array.isArray(item.json.sub_domains)));
-		},
-	);
+	add('Subdomains', capability('getSubDomains', { domains: liveDomains }), credential, (items) => {
+		assert.equal(items.length, liveDomains.length);
+		assert(items.every((item) => Array.isArray(item.json.sub_domains)));
+	});
 
 	function addPassThrough(name, body, check) {
 		passThroughChecks.push({ name, body });
 		add(
 			name,
-			{
-				resource: 'search',
-				operation: 'search',
-				query: body.query,
-				options: {
-					tag: body.tag,
-					params: JSON.stringify(body.params),
-					maxResults: body.max_results,
-					simplify: false,
-				},
-			},
+			search(body.query, {
+				tag: body.tag,
+				params: JSON.stringify(body.params),
+				maxResults: body.max_results,
+				simplify: false,
+			}),
 			credential,
 			(items) => {
 				assert.equal(items.length, 1);
@@ -385,15 +348,15 @@ async function addDynamicCapabilityTests(credential) {
 		},
 	);
 	addPassThrough(
-		'Server 400 Missing Departure',
+		'Server 400 Missing Flight Date',
 		{
-			query: 'CA981 missing departure server 400',
-			tag: 'travel.flight_status',
-			params: { flight_number: 'CA981' },
+			query: 'PEK JFK flight missing date server 400',
+			tag: 'travel.flight',
+			params: { departure: 'PEK', arrival: 'JFK' },
 			max_results: 1,
 		},
 		(item) => {
-			assert.match(item.error ?? '', /\bdeparture\b/);
+			assert.match(item.error ?? '', /Missing required params for tag 'travel\.flight': date\./);
 			assert.equal(item.details?.http_status, 400);
 			assert.equal(item.details?.error_code, 'MISSING_REQUIRED_PARAMS');
 			assert(item.details?.request_id);
@@ -452,32 +415,23 @@ async function addDynamicCapabilityTests(credential) {
 		{ name: 'Batch Search Server 400', body: batchQueries[0], queryIndex: 0 },
 		{ name: 'Batch Search Server 400', body: batchQueries[1], queryIndex: 1 },
 	);
-	add(
-		'Batch Search Server 400',
-		{
-			resource: 'search',
-			operation: 'batchSearch',
-			queries: JSON.stringify(batchQueries),
-		},
-		credential,
-		(items) => {
-			assert.equal(items.length, 3);
-			assert.deepEqual(
-				items.map((item) => item.json.query_index ?? item.json.details?.query_index),
-				[0, 1, 2],
-			);
-			assert(items[0].json.results?.length);
-			assert.match(
-				items[1].json.error ?? '',
-				/Missing required params for tag 'travel\.flight_status': flight_number\./,
-			);
-			assert.equal(items[1].json.details?.http_status, 400);
-			assert.equal(items[1].json.details?.error_code, 'MISSING_REQUIRED_PARAMS');
-			assert(items[1].json.details?.request_id);
-			assert.match(items[2].json.error ?? '', /query.+(?:required|non-empty)/i);
-			assert.deepEqual(items[2].json.details, { query: '', query_index: 2 });
-		},
-	);
+	add('Batch Search Server 400', batch(batchQueries), credential, (items) => {
+		assert.equal(items.length, 3);
+		assert.deepEqual(
+			items.map((item) => item.json.query_index ?? item.json.details?.query_index),
+			[0, 1, 2],
+		);
+		assert(items[0].json.results?.length);
+		assert.match(
+			items[1].json.error ?? '',
+			/Missing required params for tag 'travel\.flight_status': flight_number\./,
+		);
+		assert.equal(items[1].json.details?.http_status, 400);
+		assert.equal(items[1].json.details?.error_code, 'MISSING_REQUIRED_PARAMS');
+		assert(items[1].json.details?.request_id);
+		assert.match(items[2].json.error ?? '', /query.+(?:required|non-empty)/i);
+		assert.deepEqual(items[2].json.details, { query: '', query_index: 2 });
+	});
 }
 
 function addStandardTests() {
@@ -496,75 +450,40 @@ function addStandardTests() {
 	}
 	add(
 		'Authenticated Search',
-		{
-			resource: 'search',
-			operation: 'search',
-			query: 'What is the capital of France?',
-			options: { maxResults: 2, simplify: false },
-		},
+		search('What is the capital of France?', { maxResults: 2, simplify: false }),
 		'valid',
 		searchCheck,
 	);
 	add(
 		'Anonymous Search',
-		{
-			resource: 'search',
-			operation: 'search',
-			query: 'n8n community nodes',
-			options: { maxResults: 2, simplify: false },
-		},
+		search('n8n community nodes', { maxResults: 2, simplify: false }),
 		null,
 		anonymousCheck,
 	);
 	add(
 		'Blank Key Search',
-		{
-			resource: 'search',
-			operation: 'search',
-			query: 'n8n optional credentials documentation',
-			options: { maxResults: 2, simplify: false },
-		},
+		search('n8n optional credentials documentation', { maxResults: 2, simplify: false }),
 		'blank',
 		anonymousCheck,
 	);
-	add(
-		'Invalid Key',
-		{ resource: 'search', operation: 'search', query: 'n8n', options: { maxResults: 1 } },
-		'invalid',
-		(items) => {
-			assert(items[0].json.error);
-			assert.equal(items[0].json.details.http_status, 401);
-		},
-	);
-	add(
-		'Invalid Domain Credentials',
-		{ resource: 'capability', operation: 'getDomains' },
-		'invalid',
-		(items) => {
-			assert.equal(items[0].json.details.http_status, 401);
-		},
-	);
-	add(
-		'Extract HTML',
-		{ resource: 'extract', operation: 'extract', url: 'https://example.com' },
-		'valid',
-		(items) => {
-			assert.match(items[0].json.content ?? '', /example|documentation/i);
-			assert(items[0].json.request_id);
-		},
-	);
-	add(
-		'Invalid URL',
-		{ resource: 'extract', operation: 'extract', url: 'example.com' },
-		'valid',
-		(items) => {
-			assert.match(items[0].json.error, /absolute public HTTP\(S\) URL/i);
-			assert.deepEqual(items[0].json.details, {});
-		},
-	);
+	add('Invalid Key', search('n8n', { maxResults: 1 }), 'invalid', (items) => {
+		assert(items[0].json.error);
+		assert.equal(items[0].json.details.http_status, 401);
+	});
+	add('Invalid Domain Credentials', capability('getDomains'), 'invalid', (items) => {
+		assert.equal(items[0].json.details.http_status, 401);
+	});
+	add('Extract HTML', extract('https://example.com'), 'valid', (items) => {
+		assert.match(items[0].json.content ?? '', /example|documentation/i);
+		assert(items[0].json.request_id);
+	});
+	add('Invalid URL', extract('example.com'), 'valid', (items) => {
+		assert.match(items[0].json.error, /absolute public HTTP\(S\) URL/i);
+		assert.deepEqual(items[0].json.details, {});
+	});
 	add(
 		'URL with embedded credentials',
-		{ resource: 'extract', operation: 'extract', url: 'https://user:password@example.com' },
+		extract('https://user:password@example.com'),
 		'valid',
 		(items) => {
 			assert.match(items[0].json.error, /embedded credentials/);
@@ -573,25 +492,21 @@ function addStandardTests() {
 	);
 	add(
 		'Batch Search',
-		{
-			resource: 'search',
-			operation: 'batchSearch',
-			queries: JSON.stringify([
-				{
-					query: 'React useEffect cleanup',
-					tag: 'code.doc',
-					params: { library: 'react' },
-					max_results: 1,
-				},
-				{ query: '' },
-				{
-					query: 'Apple stock price',
-					tag: 'finance.quote',
-					params: { market: 'US', type: 'stock', symbol: 'AAPL' },
-					max_results: 1,
-				},
-			]),
-		},
+		batch([
+			{
+				query: 'React useEffect cleanup',
+				tag: 'code.doc',
+				params: { library: 'react' },
+				max_results: 1,
+			},
+			{ query: '' },
+			{
+				query: 'Apple stock price',
+				tag: 'finance.quote',
+				params: { market: 'US', type: 'stock', symbol: 'AAPL' },
+				max_results: 1,
+			},
+		]),
 		'valid',
 		(items) => {
 			assert.equal(items.length, 3);
@@ -614,7 +529,7 @@ function addStandardTests() {
 			/AnySearch/,
 		],
 	])
-		add(name, { resource: 'extract', operation: 'extract', url }, 'valid', (items) => {
+		add(name, extract(url), 'valid', (items) => {
 			assert.match(items[0].json.content ?? '', pattern);
 			assert(items[0].json.request_id);
 		});
@@ -630,7 +545,7 @@ function addStandardTests() {
 			'https://raw.githubusercontent.com/EbookFoundation/free-programming-books/main/books/free-programming-books-langs.md',
 		],
 	])
-		add('Long ' + format, { resource: 'extract', operation: 'extract', url }, 'valid', (items) => {
+		add('Long ' + format, extract(url), 'valid', (items) => {
 			const content = items[0].json.content ?? '';
 			const size = Array.from(content).length;
 			if (format === 'HTML') {
@@ -643,114 +558,86 @@ function addStandardTests() {
 		});
 	add(
 		'Unsupported Extract',
-		{
-			resource: 'extract',
-			operation: 'extract',
-			url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf',
-		},
+		extract('https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf'),
 		'valid',
 		(items) => {
 			assert(items[0].json.error);
 			assert([400, 422].includes(items[0].json.details.http_status));
 		},
 	);
+	const anySearchCredentials = { anySearchApi: { id: 'valid', name: 'valid' } };
 	nodes.push(
-		{
-			id: 'agent',
-			name: 'AI Agent',
-			type: '@n8n/n8n-nodes-langchain.agent',
-			typeVersion: 3.1,
-			position: [1000, 0],
-			parameters: {
+		workflowNode(
+			'agent',
+			'AI Agent',
+			'@n8n/n8n-nodes-langchain.agent',
+			3.1,
+			[1000, 0],
+			{
 				promptType: 'define',
 				text: 'Find the capital of France using the search tool.',
 				options: { maxIterations: 3 },
 			},
-			onError: 'continueRegularOutput',
-		},
-		{
-			id: 'model',
-			name: 'Local Test Model',
-			type: '@n8n/n8n-nodes-langchain.lmChatOpenAi',
-			typeVersion: 1.2,
-			position: [1000, 200],
-			parameters: {
+			{ onError: 'continueRegularOutput' },
+		),
+		workflowNode(
+			'model',
+			'Local Test Model',
+			'@n8n/n8n-nodes-langchain.lmChatOpenAi',
+			1.2,
+			[1000, 200],
+			{
 				model: { __rl: true, mode: 'id', value: 'e2e-model' },
 				options: { baseURL: modelServer.url, maxRetries: 0, timeout: 30000 },
 			},
-			credentials: { openAiApi: { id: 'local-model', name: 'local-model' } },
-		},
-		{
-			id: 'tool',
-			name: 'Search Tool',
-			type: 'n8n-nodes-anysearch.anySearchTool',
-			typeVersion: 1,
-			position: [1200, 200],
-			parameters: {
-				resource: 'search',
-				operation: 'search',
-				query: "={{ $fromAI('query', 'Search query', 'string') }}",
-				options: { maxResults: 1, simplify: false },
+			{ credentials: { openAiApi: { id: 'local-model', name: 'local-model' } } },
+		),
+		workflowNode(
+			'tool',
+			'Search Tool',
+			'n8n-nodes-anysearch.anySearchTool',
+			1,
+			[1200, 200],
+			search("={{ $fromAI('query', 'Search query', 'string') }}", {
+				maxResults: 1,
+				simplify: false,
+			}),
+			{ credentials: anySearchCredentials },
+		),
+		workflowNode('input-queries', 'Input Queries', 'n8n-nodes-base.set', 3.4, [1500, 0], {
+			mode: 'raw',
+			jsonOutput: JSON.stringify({
+				queries: [{ query: 'n8n workflow documentation' }, { query: 'TypeScript documentation' }],
+			}),
+			options: {},
+		}),
+		workflowNode('split-inputs', 'Split Inputs', 'n8n-nodes-base.splitOut', 1, [1700, 0], {
+			fieldToSplitOut: 'queries',
+			options: { destinationFieldName: 'entry' },
+		}),
+		workflowNode(
+			'item-search',
+			'Item Search',
+			'n8n-nodes-anysearch.anySearch',
+			1,
+			[1900, 0],
+			search('={{ $json.entry.query }}', { maxResults: 1 }),
+			{ credentials: anySearchCredentials },
+		),
+		workflowNode('linked-results', 'Linked Results', 'n8n-nodes-base.set', 3.4, [2100, 0], {
+			assignments: {
+				assignments: [
+					{
+						id: 'source-query',
+						name: 'sourceQuery',
+						value: '={{ $("Split Inputs").item.json.entry.query }}',
+						type: 'string',
+					},
+				],
 			},
-			credentials: { anySearchApi: { id: 'valid', name: 'valid' } },
-		},
-		{
-			id: 'input-queries',
-			name: 'Input Queries',
-			type: 'n8n-nodes-base.set',
-			typeVersion: 3.4,
-			position: [1500, 0],
-			parameters: {
-				mode: 'raw',
-				jsonOutput: JSON.stringify({
-					queries: [{ query: 'n8n workflow documentation' }, { query: 'TypeScript documentation' }],
-				}),
-				options: {},
-			},
-		},
-		{
-			id: 'split-inputs',
-			name: 'Split Inputs',
-			type: 'n8n-nodes-base.splitOut',
-			typeVersion: 1,
-			position: [1700, 0],
-			parameters: { fieldToSplitOut: 'queries', options: { destinationFieldName: 'entry' } },
-		},
-		{
-			id: 'item-search',
-			name: 'Item Search',
-			type: 'n8n-nodes-anysearch.anySearch',
-			typeVersion: 1,
-			position: [1900, 0],
-			parameters: {
-				resource: 'search',
-				operation: 'search',
-				query: '={{ $json.entry.query }}',
-				options: { maxResults: 1 },
-			},
-			credentials: { anySearchApi: { id: 'valid', name: 'valid' } },
-		},
-		{
-			id: 'linked-results',
-			name: 'Linked Results',
-			type: 'n8n-nodes-base.set',
-			typeVersion: 3.4,
-			position: [2100, 0],
-			parameters: {
-				assignments: {
-					assignments: [
-						{
-							id: 'source-query',
-							name: 'sourceQuery',
-							value: '={{ $("Split Inputs").item.json.entry.query }}',
-							type: 'string',
-						},
-					],
-				},
-				includeOtherFields: true,
-				options: {},
-			},
-		},
+			includeOtherFields: true,
+			options: {},
+		}),
 	);
 	connections.Start.main[0].push(
 		{ node: 'AI Agent', type: 'main', index: 0 },
@@ -849,14 +736,7 @@ const summary = {
 };
 
 async function runLiveWorkflows() {
-	const workflow = {
-		id: 'AnySearchE2E0001',
-		name: 'AnySearch end-to-end',
-		active: false,
-		nodes,
-		connections,
-		settings: { executionOrder: 'v1' },
-	};
+	const workflow = buildWorkflow('AnySearchE2E0001', 'AnySearch end-to-end', nodes, connections);
 	const workflowFile = path.join(work, 'workflow.json');
 	await fs.writeFile(workflowFile, JSON.stringify(workflow));
 	await fs.writeFile(path.join(output, 'workflow.json'), JSON.stringify(workflow, null, 2));
@@ -967,6 +847,11 @@ async function runLiveWorkflows() {
 				request.body?.jsonrpc === undefined,
 		),
 		'AnySearch operations must use the REST API',
+	);
+	// The tracer reports node traffic to another host, which no recorded request would show.
+	assert(
+		wireRequests.every((request) => !request.foreign),
+		'AnySearch node request reached a non-AnySearch host',
 	);
 	assert(
 		wireRequests.every((request) => !request.emptyBearer),

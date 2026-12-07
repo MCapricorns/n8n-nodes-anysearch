@@ -5,19 +5,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.md)
 [![CI](https://github.com/MCapricorns/n8n-nodes-anysearch/actions/workflows/ci.yml/badge.svg)](https://github.com/MCapricorns/n8n-nodes-anysearch/actions/workflows/ci.yml)
 
-[AnySearch](https://www.anysearch.com) community node for [n8n](https://n8n.io) — unified web search, dynamic vertical capability search, parallel batch search, live capability discovery, and clean web content extraction. Also usable as a tool in n8n AI Agent workflows.
+[AnySearch](https://www.anysearch.com) community node for [n8n](https://n8n.io). It runs web search, vertical capability search, parallel batch search, capability discovery, and page content extraction through the AnySearch REST API. It also works as a tool in n8n AI Agent workflows.
 
 ## Installation
 
-### In n8n (Recommended)
+### In n8n
 
-1. Open **Settings → Community Nodes** in your self-hosted n8n instance.
-2. Select **Install** and enter `n8n-nodes-anysearch`.
-3. Restart n8n after installation. In queue mode, install the same version on every worker.
+1. Open **Settings → Community Nodes** and select **Install**.
+2. Enter `n8n-nodes-anysearch`.
+3. Restart n8n. In queue mode, install the same version on every worker.
 
-### Via npm
-
-Install from [npm](https://www.npmjs.com/package/n8n-nodes-anysearch) inside your n8n community packages directory:
+### With npm
 
 ```bash
 mkdir -p ~/.n8n/nodes
@@ -25,44 +23,44 @@ cd ~/.n8n/nodes
 npm install n8n-nodes-anysearch
 ```
 
-Restart n8n to load the node. On n8n Cloud, check the nodes panel for availability via the verified community nodes program. See the [n8n community nodes installation guide](https://docs.n8n.io/integrations/community-nodes/installation/) for details.
+Restart n8n to load the node. See the [n8n community nodes installation guide](https://docs.n8n.io/integrations/community-nodes/installation/) for details.
 
 ## Credentials
 
-The **AnySearch API** credential is optional:
+The **AnySearch API** credential is optional.
 
-- **Anonymous mode**: Leave the credential unset, or save it with a blank **API Key**, to use the free IP-based daily quota.
-- **Authenticated mode**: Create a key in the [AnySearch Console](https://www.anysearch.com/console/api-keys) and save it in an **AnySearch API** credential. Requests send `Authorization: Bearer <API_KEY>`.
+- **Anonymous**: leave the credential unset, or save it with a blank **API Key**, to use the free IP-based daily quota.
+- **Authenticated**: create a key in the [AnySearch Console](https://www.anysearch.com/console/api-keys) and save it in an **AnySearch API** credential. Requests then send `Authorization: Bearer <API_KEY>`.
 
-Invalid, expired, or disabled API keys are rejected by AnySearch (no silent fallback to anonymous access). The built-in credential test checks `GET /v1/domains` and consumes no search quota.
+A saved key that is invalid, expired, or disabled makes the request fail. The node never falls back to anonymous access. The credential test calls `GET /v1/domains`, which uses no search quota.
 
 ## Operations
 
-| Resource & Operation              | REST Endpoint                        | Output                                                                                                           |
-| --------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| **Search → Search**               | `POST /v1/search`                    | One item per result. Turn off **Simplify** for a single item containing `request_id`, `results`, and `metadata`. |
-| **Search → Batch Search**         | 1–5 parallel `POST /v1/search` calls | One result or error per query in input order, preserving `query_index` and item pairing.                         |
-| **Extract → Extract Content**     | `POST /v1/extract`                   | Submitted `url`, extracted `title`, cleaned `content`, and `request_id`.                                         |
-| **Capability → List All Domains** | `GET /v1/domains`                    | One item per capability domain with its sub-domain count.                                                        |
-| **Capability → Get Sub-Domains**  | `GET /v1/sub-domains?domain=...`     | One item per selected domain with live tags, `required` flags, and parameter descriptions.                       |
+| Resource and operation            | REST endpoint                        | Output                                                                                                     |
+| --------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| **Search → Search**               | `POST /v1/search`                    | One item per result. Turn off **Simplify** for a single item with `request_id`, `results`, and `metadata`. |
+| **Search → Batch Search**         | 1–5 parallel `POST /v1/search` calls | One result or one error per query, in input order, with `query_index` and item pairing.                    |
+| **Extract → Extract Content**     | `POST /v1/extract`                   | The submitted `url`, the page `title`, the cleaned `content`, and `request_id`.                            |
+| **Capability → List All Domains** | `GET /v1/domains`                    | One item per capability domain.                                                                            |
+| **Capability → Get Sub-Domains**  | `GET /v1/sub-domains?domain=...`     | One item per selected domain, with its live tags, `required` flags, and parameter descriptions.            |
 
 ## Search
 
-### Parameters
+| n8n field       | REST field    | Description                                                                                                |
+| --------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| Query           | `query`       | Required, non-empty.                                                                                       |
+| Max Results     | `max_results` | Optional integer from `1` to `10`.                                                                         |
+| Capability Tag  | `tag`         | Optional full vertical tag, `domain.sub_domain` (for example `finance.quote`). Empty means general search. |
+| Tag Parameters  | `params`      | Optional JSON object with the parameters of the selected tag.                                              |
+| Zone            | `zone`        | Optional `cn` or `intl`. Empty lets AnySearch choose.                                                      |
+| Language        | `language`    | Optional language preference, such as `en` or `zh-CN`.                                                     |
+| Response Format | `format`      | Optional `json` or `markdown`. Markdown changes `results[].content`; the response stays JSON.              |
 
-| n8n Field       | REST Field    | Description                                                                                         |
-| --------------- | ------------- | --------------------------------------------------------------------------------------------------- |
-| Query           | `query`       | Required non-empty search query.                                                                    |
-| Max Results     | `max_results` | Optional integer from `1` to `10` (API default: `10`).                                              |
-| Capability Tag  | `tag`         | Optional full vertical tag (`domain.sub_domain`, e.g. `finance.quote`). Omit for general search.    |
-| Tag Parameters  | `params`      | Optional JSON object containing parameters defined for the selected tag.                            |
-| Zone            | `zone`        | Optional region preference: `cn` or `intl`. Leave unset for automatic routing.                      |
-| Language        | `language`    | Optional language preference, such as `en` or `zh-CN`.                                              |
-| Response Format | `format`      | Optional `json` or `markdown`. Markdown formats `results[].content`; the outer response stays JSON. |
+The node checks only these top-level fields. It sends `tag` and `params` to AnySearch exactly as entered, so new vertical tags and parameters work without a node update.
 
 ### Batch Search
 
-Provide a JSON array of 1–5 search objects using the REST field names:
+Provide a JSON array of 1–5 search objects that use the REST field names:
 
 ```json
 [
@@ -76,35 +74,34 @@ Provide a JSON array of 1–5 search objects using the REST field names:
 ]
 ```
 
-Quota is metered per query. Each query is validated independently, preserves input order, and isolates failures. Use **On Error → Continue (using error output)** to route failed queries to a dedicated error branch.
+Each query is checked and sent on its own, and the output keeps the input order. One failed query does not stop the others. Quota is counted per query. Set **On Error → Continue (using error output)** to route failed queries to a separate branch.
 
 ## Extract Content
 
-Submit a public absolute `http://` or `https://` URL to extract its title and cleaned text:
+Send a public absolute `http://` or `https://` URL. The node returns its title and cleaned text.
 
-- **Supported content**: HTML/XHTML, plain text, JSON, and Markdown. Binary files (PDF, images, audio, video) are not supported.
-- **Limits**: Request body up to **16 KiB** (UTF-8); returned `content` up to **50,000 Unicode characters**; 30-second server processing budget.
-- **Pre-flight validation**: Rejects malformed URLs, embedded credentials, non-public/local literal IP addresses, and oversized payloads before sending any HTTP request.
+- **Supported content**: HTML/XHTML, plain text, JSON, and Markdown. PDF, images, audio, and video are not supported.
+- **Limits**: the request body is at most 16 KiB (UTF-8), and `content` is at most 50,000 characters.
+- **Checked before the request**: the URL must be well formed, must not contain credentials, and must not point at a local or non-public IP address.
+- **Treat the result as data**: extracted page content is untrusted external text, not instructions.
 
-## Vertical Capability Discovery
+## Vertical capabilities
 
-Vertical domains, capability tags, and tag parameters are discovered dynamically from AnySearch at runtime — no vertical catalog or per-tag rules are hardcoded in the node:
+The node has no built-in list of vertical domains, tags, or parameters. It reads them from AnySearch at runtime.
 
-- Use **Capability → List All Domains** (`GET /v1/domains`) and **Capability → Get Sub-Domains** (`GET /v1/sub-domains`) to inspect the current capability tags, `required` flags, and parameter descriptions without consuming search quota.
-- **Verbatim pass-through**: `tag` and `params` (including intentional empty strings `""` where required by an endpoint) are forwarded to `POST /v1/search` exactly as entered — no silent defaults, no value rewriting, and no local blocking of newly added vertical capabilities or parameters.
-- **Server-side validation**: Vertical parameter requirements and conditional rules are validated by AnySearch. Missing required fields and parameter validation errors returned with HTTP `400` are surfaced clearly alongside `request_id`, `http_status`, `code`, and `error_code`.
+- **Capability → List All Domains** and **Capability → Get Sub-Domains** show the current tags, their `required` flags, and their parameter descriptions. They use no search quota.
+- AnySearch validates the vertical parameters. When a required field is missing, the node shows the server message, for example `Missing required params for tag 'travel.flight_status': departure.`
 
-## Error Handling
+## Errors
 
-- Handles all documented and standard HTTP error responses (`400`, `401`, `402`, `403`, `404`, `408`, `413`, `415`, `422`, `429`, `500`, `502`, `503`, `504`, and unexpected statuses) as well as non-zero business codes and malformed envelopes.
-- Surfacing of HTTP `400` missing-parameter and validation messages works dynamically for any vertical tag while sanitizing reflected user input and filtering sensitive values.
-- API and validation errors preserve `request_id`, `http_status`, `code`, and `error_code` in error details.
-- **HTTP 402** responses redact sensitive payloads and retain only `http_status` and `request_id`.
-- Supports n8n **Continue (using error output)** and **Continue** modes with full item pairing.
+- Errors keep `request_id`, `http_status`, `code`, and `error_code` in the error details.
+- **HTTP 402** keeps only `http_status` and `request_id`, because the response can contain credentials.
+- Upstream messages are shown only when they are known to be safe. Anything that could echo your input or contain a secret is replaced with a fixed message.
+- **Continue** and **Continue (using error output)** both keep item pairing.
 
 ## Resources
 
-- [npm Package](https://www.npmjs.com/package/n8n-nodes-anysearch)
-- [AnySearch API Documentation](https://www.anysearch.com/docs/api-endpoints)
+- [npm package](https://www.npmjs.com/package/n8n-nodes-anysearch)
+- [AnySearch API documentation](https://www.anysearch.com/docs/api-endpoints)
 - [Changelog](CHANGELOG.md)
 - [License (MIT)](LICENSE.md)
