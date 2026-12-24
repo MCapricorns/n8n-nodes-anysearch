@@ -1,3 +1,5 @@
+> **Official Migration Notice**: This package has been officially adopted by the AnySearch team and moved to [@anysearch/n8n-nodes-anysearch](https://www.npmjs.com/package/@anysearch/n8n-nodes-anysearch) ([anysearch-team/n8n-nodes-anysearch](https://github.com/anysearch-team/n8n-nodes-anysearch)).
+
 # n8n-nodes-anysearch
 
 [![npm version](https://img.shields.io/npm/v/n8n-nodes-anysearch.svg)](https://www.npmjs.com/package/n8n-nodes-anysearch)
